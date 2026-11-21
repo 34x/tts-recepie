@@ -263,6 +263,27 @@ CMD ["python", "supertonic_openai_server.py"]
 
 ---
 
+## KittenTTS 2 Mini — tiny multilingual ONNX (unified only)
+
+- `unified/kitten_tts.py` (port 8098), label `kitten` in `TTS_BACKENDS`.
+- [HF checkpoint](https://huggingface.co/KittenML/kitten-tts-2-mini): 82M params,
+  24 kHz, int8 ONNX (~83 MB) shared by all 16 languages; per-language
+  `voices_<lang>.npz` packs supply the 118 voice embeddings.
+- Snapshot pinned via `KITTEN_REVISION`; downloaded into
+  `/root/.cache/kitten-tts-2-mini` under the `TTS_MODELS_ROOT` bind mount.
+  Only `config.json`, `vocab.json`, the ONNX graph, voice packs and `g2p/**`
+  are fetched — no README, no float32 safetensors, no repo metadata.
+- Voice labels are `Name (lang)`. The suffix is the language selector and is
+  required for the nine names reused across de/es/it/pt/ru.
+- `kittenml==0.9.8` wheel is installed with `--no-deps`; the lean import set is
+  pinned in `unified/pyproject.toml`, and `python -m spacy download
+  en_core_web_sm` runs at build time because `misaki.en` imports spaCy.
+  Do **not** substitute the PyPI
+  `kittentts` package — it is an unrelated third-party wrapper.
+- `instruct` accepts `speed=1.1 language=de` or the equivalent JSON object.
+
+---
+
 ## 5. Piper — CPU-first multilingual engine
 
 - In the unified container: `unified/piper_tts.py` (port 8095).
@@ -283,7 +304,8 @@ CMD ["python", "supertonic_openai_server.py"]
 |------|-------|-------|
 | 8095 | piper (unified) / piper (pod) | TTS engine |
 | 8096 | supertonic (unified) | TTS engine |
-| 8097 | supertonic (pod) | TTS engine |
+| 8097 | zonos3 (unified) / supertonic (pod) | TTS engine |
+| 8098 | kitten (unified) | TTS engine |
 | 8099 | ui (unified) | Proxy + PWA |
 | 8094 | ui (pod) | Proxy + PWA |
 | 18110 | unified container host port | Exposed by `start.py` |

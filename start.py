@@ -16,7 +16,7 @@ CONTAINER_NAME = "tts-backend"
 IMAGE_NAME = "localhost/tts-backend:latest"
 CONTAINERFILE = PROJECT_DIR / "unified" / "Containerfile"
 UI_PORT = 18110  # external port for UI (distinct from main pod's 18100)
-BACKEND_PORTS = {"piper": 8095, "supertonic": 8096, "zonos3": 8097}  # internal ports
+BACKEND_PORTS = {"piper": 8095, "supertonic": 8096, "zonos3": 8097, "kitten": 8098}  # internal ports
 CONTAINER_CACHE_DIR = "/root/.cache"  # internal mount for persistent backend data
 
 
@@ -201,6 +201,9 @@ def start():
     print(
         f'  ZONOS3:     curl -X POST http://127.0.0.1:{UI_PORT}/api/audio/speech -H \'Content-Type: application/json\' -d \'{{"input":"Hi","backend":"zonos3","voice":"Savannah"}}\''
     )
+    print(
+        f'  Kitten:     curl -X POST http://127.0.0.1:{UI_PORT}/api/audio/speech -H \'Content-Type: application/json\' -d \'{{"input":"Hi","backend":"kitten","voice":"Eleanor (en)"}}\''
+    )
 
 
 def stop():
@@ -316,6 +319,29 @@ def test():
             print(f"  supertonic: OK ({len(audio)} bytes)")
     except Exception as e:
         print(f"  supertonic: FAILED ({e})", file=sys.stderr)
+
+    # HF-backed engines download weights on first use → generous timeout.
+    for label, voice in (("zonos3", "Savannah"), ("kitten", "Eleanor (en)")):
+        print(f"Testing TTS ({label}) ...")
+        data = json.dumps(
+            {
+                "input": "Hello world",
+                "backend": label,
+                "voice": voice,
+                "instruct": "speed=1.05",
+            }
+        ).encode()
+        req = urllib.request.Request(
+            f"{scheme}://127.0.0.1:{UI_PORT}/api/audio/speech",
+            data=data,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=240) as r:
+                audio = r.read()
+                print(f"  {label}: OK ({len(audio)} bytes)")
+        except Exception as e:
+            print(f"  {label}: FAILED ({e})", file=sys.stderr)
 
     stop()
     print("Done.")

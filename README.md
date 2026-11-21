@@ -15,7 +15,7 @@ Turn any home computer into a high-performance, offline text-to-speech server. S
 
 **Requirements**: Linux or macOS, [Podman](https://podman.io) or [Docker](https://www.docker.com/), Python 3.10+.
 
-The **Unified Container** is the fastest way to get started. It bundles the UI and the best CPU-compatible engines (Piper, SuperTonic, ZONOS3-Mini) into one image.
+The **Unified Container** is the fastest way to get started. It bundles the UI and the best CPU-compatible engines (Piper, SuperTonic, ZONOS3-Mini, KittenTTS 2 Mini) into one image.
 
 ```bash
 # 1. Clone the repository and enter the directory
@@ -30,7 +30,7 @@ python3 start.py
 4. **Speak**: Type any text and hit **Speak**. The default English Piper voice will be downloaded automatically on the first request.
 5. **Try SuperTonic**: Click the gear icon ⚙️, select **SuperTonic**, pick a voice, and hit **Speak** to experience studio-quality audio.
 
-> 💡 **First Run**: The engines download their models automatically on the first request. This may take a few minutes (Piper: ~60MB, SuperTonic: ~380MB, ZONOS3-Mini: ~2.4GB — the ZONOS3 model additionally loads for ~30–60s on its first generation).
+> 💡 **First Run**: The engines download their models automatically on the first request. This may take a few minutes (Piper: ~60MB, SuperTonic: ~380MB, KittenTTS 2 Mini: ~83MB, ZONOS3-Mini: ~2.4GB — the ZONOS3 model additionally loads for ~30–60s on its first generation).
 > Run `python3 start.py logs` to watch the download progress.
 
 ### Useful Commands
@@ -82,6 +82,7 @@ The project is designed as a modular pipeline:
 | **Piper** | ⭐⭐⭐ | ⚡⚡⚡ | Extremely fast, best for long-form text. |
 | **SuperTonic 3**| ⭐⭐⭐⭐⭐| ⚡⚡ | Studio quality, highly natural. |
 | **ZONOS3-Mini** | ⭐⭐⭐⭐⭐ | ⚡ | 43 languages, steerable via instructions (CPU RTF ≈ 2.5). |
+| **KittenTTS 2 Mini** | ⭐⭐⭐⭐ | ⚡⚡ | 82M params, 16 languages, 118 voices; shared 83MB int8 ONNX graph. |
 | **Kokoro-82M** | ⭐⭐⭐⭐ | ⚡⚡ | Great balance of size and quality. |
 | **Qwen-TTS** | ⭐⭐⭐⭐ | ⚡ | Strong multilingual, voice-clone capable. |
 | **MOSS-TTS** | ⭐⭐⭐⭐ | ⚡ | Massive variety of voices and languages. |
@@ -118,6 +119,16 @@ Zyphra's compact voice-cloning model ([HF checkpoint](https://huggingface.co/Zyp
 - **Engine env knobs** (in `.env`): `ZONOS3_VOICE` (default voice), `ZONOS3_LANG` (fallback language), `ZONOS3_THREADS` (CPU threads), `ZONOS3_REVISION` (pinned HF commit), `ZONOS3_MODEL`.
 
 > Not available in this build: clip-based voice cloning, emotion/accent steering and word-level delivery — those require Zyphra's native runtimes.
+
+### KittenTTS 2 Mini
+
+KittenML's tiny multilingual model ([HF checkpoint](https://huggingface.co/KittenML/kitten-tts-2-mini)) served on port 8098 via its int8 ONNX graph (~83 MB, 24 kHz). One shared graph covers all 16 languages; only the voice packs are per-language. Weights are fetched once under `TTS_MODELS_ROOT/kitten-tts-2-mini` and persist across rebuilds.
+
+- **Languages**: en, de, es, it, pt, ru, hi, da, fi, fr, ja, ko, nl, sv, sw, tr.
+- **Voices**: all 118 official voices, labelled `Name (lang)` — e.g. `Felix (de)`, `Sakura (ja)`, `Eleanor (en)`. Nine names (`Eleanor`, `Martha`, `Serena`, `Iris`, `Grace`, `Edith`, `Diana`, `Otis`, `Vincent`) are reused across de/es/it/pt/ru, so the suffix is required to select the right pack. Plain names fall back to the default language.
+- **Instructions**: the UI instruct box accepts `speed=1.1 language=de` or JSON `{"speed":1.1,"language":"de"}`; speed is clamped to 0.25–4.0. An explicit voice suffix wins over `language` from the instruct box.
+- **Engine env knobs** (in `.env`): `KITTEN_VOICE` (default `Eleanor (en)`), `KITTEN_LANG`, `KITTEN_SPEED`, `KITTEN_THREADS`, `KITTEN_MODEL`, `KITTEN_REVISION`.
+- **Dependencies**: `kittenml==0.9.8` is installed without its full dependency set; only the modules used by the tiny ONNX path are pulled in via `unified/pyproject.toml`. `misaki.en` additionally needs spaCy's `en_core_web_sm` model, installed during the image build.
 
 ---
 
