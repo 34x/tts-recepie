@@ -1,7 +1,7 @@
 [project]
 name = "tts-backend"
 version = "0.1.0"
-description = "Unified TTS backend server (piper + supertonic)"
+description = "Unified TTS backend server (piper + supertonic + zonos3)"
 requires-python = ">=3.12"
 dependencies = [
     # --- Shared backbone (openai_tts_server.py) ---
@@ -18,9 +18,23 @@ dependencies = [
     # --- Supertonic backend ---
     "supertonic[serve]",
 
+    # --- ZONOS3-Mini backend (HF transformers build, CPU) ---
+    "transformers>=4.57",
+    "torch",
+    "huggingface-hub>=0.36",
+    "zyphra-textnorm>=0.3",
+
     # --- Process management ---
     "supervisor>=4.3",
 
     # --- HTTPS self-signed cert generation (entrypoint only) ---
     "cryptography>=42.0",
 ]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

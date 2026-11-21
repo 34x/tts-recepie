@@ -16,7 +16,7 @@ CONTAINER_NAME = "tts-backend"
 IMAGE_NAME = "localhost/tts-backend:latest"
 CONTAINERFILE = PROJECT_DIR / "unified" / "Containerfile"
 UI_PORT = 18110  # external port for UI (distinct from main pod's 18100)
-BACKEND_PORTS = {"piper": 8095, "supertonic": 8096}  # internal ports
+BACKEND_PORTS = {"piper": 8095, "supertonic": 8096, "zonos3": 8097}  # internal ports
 CONTAINER_CACHE_DIR = "/root/.cache"  # internal mount for persistent backend data
 
 
@@ -198,6 +198,9 @@ def start():
     print(
         f'  Supertonic: curl -X POST http://127.0.0.1:{UI_PORT}/api/audio/speech -H \'Content-Type: application/json\' -d \'{{"input":"Hi","backend":"supertonic","voice":"M3"}}\''
     )
+    print(
+        f'  ZONOS3:     curl -X POST http://127.0.0.1:{UI_PORT}/api/audio/speech -H \'Content-Type: application/json\' -d \'{{"input":"Hi","backend":"zonos3","voice":"Savannah"}}\''
+    )
 
 
 def stop():
@@ -263,7 +266,7 @@ def test():
         )
         urllib.request.install_opener(opener)
 
-    # Check /config — verify both backends, models, and voices
+    # Check /config — verify all backends, models, and voices
     url = f"{scheme}://127.0.0.1:{UI_PORT}/config"
     try:
         with urllib.request.urlopen(url, timeout=5) as r:

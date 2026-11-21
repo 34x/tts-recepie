@@ -1,7 +1,8 @@
 # Unified TTS Backend + UI container.
-# All three processes are managed by supervisord (auto-restart on crash):
+# All four processes are managed by supervisord (auto-restart on crash):
 #   - piper_tts.py       → /v1/audio/speech on 8095
 #   - supertonic_tts.py  → /v1/audio/speech on 8096
+#   - zonos3_tts.py      → /v1/audio/speech on 8097
 #   - tts-ui/server.py   → static UI + proxy on 8099
 #                         (gated behind wait_health.py until backends respond)
 #
@@ -30,6 +31,7 @@ ENV PATH="/app/.venv/bin:$PATH"
 COPY shared/openai_tts_server.py   ./
 COPY unified/piper_tts.py          ./
 COPY unified/supertonic_tts.py     ./
+COPY unified/zonos3_tts.py         ./
 COPY shared/text_cleaner.py        ./
 COPY unified/wait_health.py        ./
 COPY unified/entrypoint-backend.sh ./
@@ -50,8 +52,8 @@ ENV PORT="8099"
 # same cert survives restarts. If missing/unreadable → plain HTTP fallback.
 ENV TTS_UI_CERT="/root/.cache/certs/tts-ui.crt"
 ENV TTS_UI_KEY="/root/.cache/certs/tts-ui.key"
-ENV TTS_BACKENDS='[{"label":"piper","url":"http://127.0.0.1:8095/v1/audio/speech"},{"label":"supertonic","url":"http://127.0.0.1:8096/v1/audio/speech"}]'
+ENV TTS_BACKENDS='[{"label":"piper","url":"http://127.0.0.1:8095/v1/audio/speech"},{"label":"supertonic","url":"http://127.0.0.1:8096/v1/audio/speech"},{"label":"zonos3","url":"http://127.0.0.1:8097/v1/audio/speech","instructions":true}]'
 
-EXPOSE 8095 8096 8099
+EXPOSE 8095 8096 8097 8099
 
 CMD ["/app/entrypoint-backend.sh"]

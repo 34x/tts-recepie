@@ -15,7 +15,7 @@ Turn any home computer into a high-performance, offline text-to-speech server. S
 
 **Requirements**: Linux or macOS, [Podman](https://podman.io) or [Docker](https://www.docker.com/), Python 3.10+.
 
-The **Unified Container** is the fastest way to get started. It bundles the UI and the best CPU-compatible engines (Piper, SuperTonic) into one image.
+The **Unified Container** is the fastest way to get started. It bundles the UI and the best CPU-compatible engines (Piper, SuperTonic, ZONOS3-Mini) into one image.
 
 ```bash
 # 1. Clone the repository and enter the directory
@@ -30,7 +30,7 @@ python3 start.py
 4. **Speak**: Type any text and hit **Speak**. The default English Piper voice will be downloaded automatically on the first request.
 5. **Try SuperTonic**: Click the gear icon ⚙️, select **SuperTonic**, pick a voice, and hit **Speak** to experience studio-quality audio.
 
-> 💡 **First Run**: The engines download their models automatically on the first request. This may take a few minutes (Piper: ~60MB, SuperTonic: ~380MB). 
+> 💡 **First Run**: The engines download their models automatically on the first request. This may take a few minutes (Piper: ~60MB, SuperTonic: ~380MB, ZONOS3-Mini: ~2.4GB — the ZONOS3 model additionally loads for ~30–60s on its first generation).
 > Run `python3 start.py logs` to watch the download progress.
 
 ### Useful Commands
@@ -81,9 +81,43 @@ The project is designed as a modular pipeline:
 |---|---|---|---|
 | **Piper** | ⭐⭐⭐ | ⚡⚡⚡ | Extremely fast, best for long-form text. |
 | **SuperTonic 3**| ⭐⭐⭐⭐⭐| ⚡⚡ | Studio quality, highly natural. |
+| **ZONOS3-Mini** | ⭐⭐⭐⭐⭐ | ⚡ | 43 languages, steerable via instructions (CPU RTF ≈ 2.5). |
 | **Kokoro-82M** | ⭐⭐⭐⭐ | ⚡⚡ | Great balance of size and quality. |
 | **Qwen-TTS** | ⭐⭐⭐⭐ | ⚡ | Strong multilingual, voice-clone capable. |
 | **MOSS-TTS** | ⭐⭐⭐⭐ | ⚡ | Massive variety of voices and languages. |
+
+### ZONOS3-Mini
+
+Zyphra's compact voice-cloning model ([HF checkpoint](https://huggingface.co/Zyphra/ZONOS3-Mini-hf)), served on port 8097 via the plain-`transformers` CPU build. The ~2.4 GB of weights are cached under `TTS_MODELS_ROOT` on the first request and persist across rebuilds.
+
+- **Voices**: 27 release voices across 43 languages, listed as `Name (m/f[, Style])` — e.g. `Rupert (m, British)`, `Savannah (f)`. The voice also picks the text-normalization language (British voices normalize as `en_gb`, Gaspard as `fr_fr`, …).
+- **Speed**: autoregressive at 15 frames/s; measured ≈ 2.5 s of compute per 1 s of audio on CPU (SuperTonic remains the fast option).
+- **Instructions**: the UI instruct box accepts a JSON object using the checkpoint's own parameter names (from the [model card](https://huggingface.co/Zyphra/ZONOS3-Mini-hf)), e.g.
+
+  ```json
+  {"condition_values": {"loudness": -24, "fmax": 8000, "speaking_rate": 9}, "speaker_cfg_scale": 1.5, "seed": 42}
+  ```
+
+  | Key | Meaning |
+  |---|---|
+  | `condition_values.loudness` | Target loudness in LUFS (edges −29.8…−16.0; ~−24 = quiet) |
+  | `condition_values.fmax` | Bandwidth in Hz (edges 8437…19945; low = dark/muffled) |
+  | `condition_values.speaking_rate` | UTF-8 bytes/s (edges 6.5…29.3; low = slow, deliberate) |
+  | `condition_buckets` | Same three as bucket ids (loudness/fmax 0–9, rate 0–29) |
+  | `speaker_cfg_scale` | >1 strengthens the voice's timbre (CFG twin pass) |
+  | `temperature` / `topk` / `top_p` / `min_p` | Sampling (defaults 0.75 / 80 / 0.69 / 0.0) |
+  | `repetition_penalty` / `_window` / `_codebooks` | Anti-loop on codec tokens |
+  | `seed` | Reproducible takes |
+  | `headroom_db` / `fade_out_ms` | Output gain and tail fade |
+  | `max_new_frames` | Length cap (15 frames = 1 s of audio) |
+
+  Non-JSON text is parsed as free-form keywords with optional `key=value` overrides: `old wise deep slow loudness=-24 cfg=1.5` maps `deep/dark/old` → low `fmax`, `wise/slow` → low rate, `quiet/whisper`/`loud` → loudness, `bright` → high `fmax`, `fast/energetic` → high rate. Unknown words are ignored.
+
+- **Chunk consistency**: every chunk is synthesized with the same seed (`ZONOS3_SEED`, default `0`) and a pinned loudness (`ZONOS3_CONDITIONS`, default `{"loudness": -20}`), so long-form playback is uniform. Set `ZONOS3_SEED=random` / `ZONOS3_CONDITIONS=none` to restore per-request randomness; an instruct JSON overrides both per request.
+
+- **Engine env knobs** (in `.env`): `ZONOS3_VOICE` (default voice), `ZONOS3_LANG` (fallback language), `ZONOS3_THREADS` (CPU threads), `ZONOS3_REVISION` (pinned HF commit), `ZONOS3_MODEL`.
+
+> Not available in this build: clip-based voice cloning, emotion/accent steering and word-level delivery — those require Zyphra's native runtimes.
 
 ---
 

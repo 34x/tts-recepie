@@ -12,7 +12,7 @@ import sys
 import time
 import urllib.request
 
-PORTS = [8095, 8096]
+PORTS = [8095, 8096, 8097]
 TIMEOUT_S = 120
 
 
