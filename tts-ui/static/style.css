@@ -424,6 +424,26 @@ body {
 
 .check-row { margin-top: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-3); }
 
+/* Reconnect (settings) — recovery action + honest explanation. */
+.reconnect-btn {
+    margin-top: var(--sp-4);
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: var(--fs-md);
+    color: var(--c-text);
+    background: var(--c-bg);
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-md);
+    cursor: pointer;
+}
+.reconnect-btn:active { border-color: var(--c-accent); }
+.reconnect-hint {
+    font-size: var(--fs-xs);
+    color: var(--c-text-dim);
+    line-height: 1.45;
+}
+
 .paste-check {
     font-size: var(--fs-md);
     color: var(--c-text-muted);

@@ -11,7 +11,7 @@
 // edit to app.js/playback.js/etc. was invisible until someone remembered to
 // bump the version. Network-first makes deploys take effect immediately;
 // the cache remains only as an offline fallback.
-const CACHE = 'tts-ui-v12';
+const CACHE = 'tts-ui-v13';
 
 // Precache on install — used for offline fallback, NOT authoritative.
 const STATIC_ASSETS = [
@@ -66,11 +66,35 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
     const url = new URL(e.request.url);
+    // Reconnect pass-through (see reconnect.js): a navigation carrying
+    // ?revalidate= is deliberately NOT intercepted. Handing it to the
+    // browser's network stack is the only way a dropped self-signed-cert
+    // exception can be re-confirmed (native interstitial). Never cache it.
+    if (url.searchParams.has('revalidate')) return;
     // API calls always go to network — never cache dynamic responses.
     if (url.pathname.startsWith('/api/')) return;
     // Only handle same-origin GET requests.
     if (e.request.method !== 'GET') return;
     if (url.origin !== location.origin) return;
+
+    // /config drives the model/voice lists. It matches no extension rule, so
+    // it must not fall through to the cache-first branch below (a cached
+    // response would then be served forever, even while online). Serve from
+    // the network first, fall back to the last known config when offline.
+    if (url.pathname === '/config') {
+        e.respondWith(
+            fetch(e.request).then((resp) => {
+                if (resp.ok) {
+                    const clone = resp.clone();
+                    caches.open(CACHE).then((cache) => cache.put(e.request, clone));
+                }
+                return resp;
+            }).catch(() =>
+                caches.match(e.request).then((c) => c || Response.error())
+            )
+        );
+        return;
+    }
 
     if (isAppCode(url)) {
         // Stale-while-revalidate: serve cache instantly (offline never waits

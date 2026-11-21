@@ -10,6 +10,7 @@ import { removeByEntry } from './audioCache.js';
 import { cleanText } from './textNormalizer.js';
 import * as theme from './theme.js';
 import { createSettingsStore } from './settings.js';
+import * as reconnect from './reconnect.js';
 
 // ── Init ────────────────────────────────────────────────────────────────
 
@@ -18,6 +19,16 @@ render.init();
 playback.init(player);
 theme.init();
 document.body.classList.add('mode-chunked'); // chunked is the only transport
+
+// ── Reconnect boot (runs on every load) ──────────────────────────────────
+// After a pass-through reconnect the app boots fresh: strip the ?revalidate
+// marker from the address bar (it must never linger in history) and restore
+// the draft saved before navigation — one-shot: cleared immediately, so a
+// later reload cannot resurrect text the user already deleted.
+reconnect.stripRevalidate(window.location, window.history);
+document.getElementById('text').value = reconnect.loadDraft(localStorage);
+reconnect.clearDraft(localStorage);
+render.syncTitle();
 
 // ── Persisted settings ──────────────────────────────────────────────────
 // Panel toggles are remembered as one JSON blob in localStorage. Applied here
@@ -125,6 +136,34 @@ function closeSettings() {
 document.getElementById('settings-btn').addEventListener('click', openSettings);
 document.getElementById('settings-close').addEventListener('click', closeSettings);
 settingsOverlay.addEventListener('click', closeSettings);
+
+// ── Reload & reconnect ───────────────────────────────────────────────────
+// Manual escape hatch for "generation stopped working, everything else is
+// fine" — the dropped self-signed-cert exception. A plain reload cannot fix
+// it (the SW intercepts and serves cache; see reconnect.js). The decision is
+// made IN-PAGE first: a doomed top-level navigation cannot be caught from JS,
+// it replaces the app with the browser's error page — so we only navigate
+// when the network is provably up, and we tell the user plainly otherwise.
+document.getElementById('reconnect-btn').addEventListener('click', async () => {
+    const decision = await reconnect.decideReconnect({ onLine: navigator.onLine });
+
+    if (decision === 'offline' || decision === 'no-internet') {
+        dispatch({ type: 'NOTIFY', msg:
+            'You are offline — reconnect is not possible right now. Your library and saved audio still work.' });
+        return;
+    }
+    if (decision === 'reachable') {
+        dispatch({ type: 'NOTIFY', msg:
+            'The server is reachable and the connection looks fine — no reconnect needed.' });
+        return;
+    }
+
+    // 'go': internet up, origin not answering — the reconnect case.
+    if (getState().chainPlaying &&
+        !confirm('Reconnecting restarts the app and stops the current playback. Continue?')) return;
+    reconnect.saveDraft(localStorage, document.getElementById('text').value);
+    location.href = reconnect.reconnectUrl();
+});
 
 // ── Speak action ─────────────────────────────────────────────────────────
 
