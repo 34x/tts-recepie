@@ -81,6 +81,24 @@ Two deployment modes:
 | `/api/speech/multipart` | UI proxy (deprecated) | same JSON | multipart per-chunk audio. **No client consumer — do not use.** |
 
 ## Notes / constraints
+- **The UI binds dual-stack `"::"`, not `0.0.0.0`.** `localhost` resolves to `::1`
+  first on most hosts; a v4-only bind leaves every v6 client with a TCP connection
+  that is reset mid-handshake (browser shows a "dead container" error page).
+  `tts-ui/server.py` uses `DualStackServer` (`IPV6_V6ONLY=0`) so one socket carries
+  v4 and v6; it falls back to `0.0.0.0` only if v6 bind fails. Do **not** revert
+  to `ThreadingHTTPServer(("0.0.0.0", ...))`.
+- **The UI is TLS-only when a cert exists.** `unified/entrypoint-backend.sh`
+  generates a self-signed cert into the persistent `/root/.cache/certs` volume
+  (`~/.cache/tts-models/certs` on the host); a plain-HTTP request against that
+  socket is reset, not answered. `start.py` probes `127.0.0.1:PORT/config`
+  (https then http) and reports the observed scheme — it does not guess from
+  the cert file's presence or print an http fallback.
+- **The cert persists across rebuilds.** The entrypoint only regenerates when
+  the cert is missing or lacks the `[::1]` IP SAN; if the SAN or IP set is
+  changed, the on-disk cert is stale and breaks `[::1]`/`localhost` access —
+  delete the cert files in `~/.cache/tts-models/certs/` to force a fresh one.
+- `start.py` probe targets `127.0.0.1`, never `localhost` — a host-side v6
+  mismatch must not decide the reported scheme.
 - UI proxy is JSON-only POST; **no multipart upload support** on the server.
   No client-side multipart response parser exists either — `/api/speech/multipart`
   has no consumer and should not be extended.

@@ -781,14 +781,45 @@ class Handler(BaseHTTPRequestHandler):
             synth.aborted.set()
 
 
+class DualStackServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that binds "::" and serves IPv4 and IPv6 at once.
+
+    Binding 0.0.0.0 leaves ::1 dead while `localhost` resolves to ::1 first on
+    most systems: the client completes TCP (the port mapping is dual-stack),
+    sends a ClientHello, and gets reset instead of a handshake — a browser
+    shows a blank error page, which looks like a dead container. With
+    IPV6_V6ONLY cleared, one "::" socket carries both families (v4 peers appear
+    as ::ffff:a.b.c.d).
+    """
+
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except (AttributeError, OSError):
+            pass  # platform without v6 sockets — IPv4 still works
+        super().server_bind()
+
+
+def make_server(port: int, handler):
+    """Dual-stack if the host allows it, IPv4-only otherwise."""
+    try:
+        return DualStackServer(("::", port), handler)
+    except OSError as e:
+        print(f"tts-ui: IPv6 bind failed ({e}) — serving IPv4 only", flush=True)
+        return ThreadingHTTPServer(("0.0.0.0", port), handler)
+
+
 if __name__ == "__main__":
     # Optional TLS: if TTS_UI_CERT and TTS_UI_KEY are set and readable, serve
     # over HTTPS (enables service worker / PWA install on non-localhost hosts).
     # Otherwise fall back to plain HTTP (pod mode / default unified mode).
-    httpd = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    httpd = make_server(PORT, Handler)
     cert_path = os.environ.get("TTS_UI_CERT", "")
     key_path = os.environ.get("TTS_UI_KEY", "")
-    if cert_path and key_path:
+    tls_on = bool(cert_path and key_path)
+    if tls_on:
         try:
             import ssl
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -796,7 +827,10 @@ if __name__ == "__main__":
             httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
             print(f"tts-ui: TLS enabled ({cert_path})", flush=True)
         except Exception as e:
+            tls_on = False
             print(f"tts-ui: WARNING: TLS unavailable ({e}) — serving plain HTTP", flush=True)
     print(f"tts-ui: backends={[b['label'] for b in BACKENDS]} default={BACKENDS[0]['label'] if BACKENDS else ''} "
-          f"chunks={CHUNK_CHARS} lookahead={CHUNK_LOOKAHEAD} listening on :{PORT}", flush=True)
+          f"chunks={CHUNK_CHARS} lookahead={CHUNK_LOOKAHEAD} "
+          f"listening on {httpd.server_address[0]}:{PORT} "
+          f"({'https' if tls_on else 'http'})", flush=True)
     httpd.serve_forever()

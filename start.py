@@ -139,6 +139,38 @@ def volumes():
     return ["-v", f"{MODELS_ROOT}:{CONTAINER_CACHE_DIR}:z"]
 
 
+def ui_scheme(timeout_s: float = 90.0) -> str | None:
+    """Return the scheme ("https"/"http") the UI really answers on, else None.
+
+    TLS is on only if the entrypoint managed to generate a cert, which the host
+    cannot know in advance — and the two schemes are not interchangeable: a
+    plain-HTTP request against a TLS-only socket gets reset, not answered. So
+    probe instead of guessing. Always via 127.0.0.1, never `localhost`, so a
+    host-side IPv6 problem cannot decide the result.
+    """
+    import ssl
+    import urllib.request
+
+    ctx = ssl._create_unverified_context()
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        for scheme in ("https", "http"):
+            try:
+                if scheme == "https":
+                    r = urllib.request.urlopen(
+                        f"https://127.0.0.1:{UI_PORT}/config", timeout=3, context=ctx
+                    )
+                else:
+                    r = urllib.request.urlopen(f"http://127.0.0.1:{UI_PORT}/config", timeout=3)
+                with r:
+                    if r.status == 200:
+                        return scheme
+            except Exception:
+                continue
+        time.sleep(2)
+    return None
+
+
 def start():
     # Build first if the image isn't there yet.
     if not image_exists():
@@ -175,35 +207,37 @@ def start():
     cmd += vols
     cmd += [IMAGE_NAME]
 
-    print(f"Starting {CONTAINER_NAME} (UI at http://localhost:{UI_PORT}) ...")
+    print(f"Starting {CONTAINER_NAME} (UI on port {UI_PORT}) ...")
     subprocess.run(cmd)
 
-    # HTTPS is preferred (enables SW/PWA offline install on non-localhost
-    # hosts). It's active when the entrypoint-generated cert exists on the
-    # persistent models volume (shared /root/.cache mount).
-    https_on = (MODELS_ROOT / "certs" / "tts-ui.crt").is_file()
-    if https_on:
-        print(f"\n✅ UI (HTTPS, preferred — enables offline PWA): https://localhost:{UI_PORT}")
-        print(f"ℹ️  UI (HTTP fallback):                        http://localhost:{UI_PORT}")
-        print(f"   First visit on a phone: accept the self-signed-certificate warning once.")
+    # Wait for the UI to answer, then report the URL under the scheme it
+    # actually serves — 127.0.0.1 first, because `localhost` and 127.0.0.1 are
+    # only equivalent when the container is genuinely dual-stack.
+    scheme = ui_scheme()
+    if scheme is None:
+        print(f"\n⚠️  UI not answering on 127.0.0.1:{UI_PORT} yet — check `python3 start.py logs`")
+        scheme = "https" if (MODELS_ROOT / "certs" / "tts-ui.crt").is_file() else "http"
     else:
-        print(f"\n✅ UI: http://localhost:{UI_PORT}")
+        print(f"\n✅ UI ({scheme.upper()}): {scheme}://127.0.0.1:{UI_PORT}")
+        print(f"ℹ️  via localhost: {scheme}://localhost:{UI_PORT}")
+        if scheme == "https":
+            print("   First visit on a phone: accept the self-signed-certificate warning once.")
     print(f"🚀 First run? Models are downloading in the background.")
     print(f"👉 Run `python3 start.py logs` to watch the progress.")
 
+    curl_tls = "-k " if scheme == "https" else ""
+    base = f"{scheme}://127.0.0.1:{UI_PORT}"
     print(f"\nQuick tests:")
-    print(
-        f'  Piper:      curl -X POST http://127.0.0.1:{UI_PORT}/api/audio/speech -H \'Content-Type: application/json\' -d \'{{"input":"Hi","backend":"piper","voice":"en_US-lessac-medium"}}\''
-    )
-    print(
-        f'  Supertonic: curl -X POST http://127.0.0.1:{UI_PORT}/api/audio/speech -H \'Content-Type: application/json\' -d \'{{"input":"Hi","backend":"supertonic","voice":"M3"}}\''
-    )
-    print(
-        f'  ZONOS3:     curl -X POST http://127.0.0.1:{UI_PORT}/api/audio/speech -H \'Content-Type: application/json\' -d \'{{"input":"Hi","backend":"zonos3","voice":"Savannah"}}\''
-    )
-    print(
-        f'  Kitten:     curl -X POST http://127.0.0.1:{UI_PORT}/api/audio/speech -H \'Content-Type: application/json\' -d \'{{"input":"Hi","backend":"kitten","voice":"Eleanor (en)"}}\''
-    )
+    for label, payload in [
+        ("Piper", '{"input":"Hi","backend":"piper","voice":"en_US-lessac-medium"}'),
+        ("Supertonic", '{"input":"Hi","backend":"supertonic","voice":"M3"}'),
+        ("ZONOS3", '{"input":"Hi","backend":"zonos3","voice":"Savannah"}'),
+        ("Kitten", '{"input":"Hi","backend":"kitten","voice":"Eleanor (en)"}'),
+    ]:
+        print(
+            f"  {label:10} curl {curl_tls}-X POST {base}/api/audio/speech "
+            f"-H 'Content-Type: application/json' -d '{payload}'"
+        )
 
 
 def stop():
@@ -251,19 +285,19 @@ def test():
     build()
     start()
 
-    # Wait for startup
-    print("Waiting for services to come up ...")
-    time.sleep(10)
+    # Wait for the UI and take the scheme from the probe, not from the cert
+    # file's presence: TLS can be configured yet fail to come up.
+    scheme = ui_scheme()
+    if scheme is None:
+        print(f"ERROR: UI not reachable on 127.0.0.1:{UI_PORT}", file=sys.stderr)
+        return
+    print(f"UI is serving {scheme.upper()} on 127.0.0.1:{UI_PORT}")
 
     import ssl
     import urllib.request
 
-    # Probe the UI on its actual scheme: HTTPS when the entrypoint-generated
-    # cert is present on the persistent volume, otherwise plain HTTP.
     # Self-signed → unverified context for the probes.
-    https_on = (MODELS_ROOT / "certs" / "tts-ui.crt").is_file()
-    scheme = "https" if https_on else "http"
-    if https_on:
+    if scheme == "https":
         opener = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=ssl._create_unverified_context())
         )

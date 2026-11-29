@@ -13,7 +13,31 @@ CERT_FILE="$CERT_DIR/tts-ui.crt"
 KEY_FILE="$CERT_DIR/tts-ui.key"
 
 mkdir -p "$CERT_DIR" 2>/dev/null || true
-if [ ! -f "$CERT_FILE" ] || [ ! -f "$KEY_FILE" ]; then
+
+# Generate when missing, or when the existing cert predates the [::1] SAN entry.
+# The UI now binds "::" (dual-stack), so a browser reaching it over ::1 needs
+# [::1] in the SAN — otherwise it fails hostname verification on a working
+# server. The cert lives on the persistent /root/.cache mount, so without this
+# check an old cert would outlive the code change and stay broken.
+# Any python error here (no SAN, unparseable PEM) exits non-zero → regenerate.
+need_cert=0
+[ -f "$CERT_FILE" ] && [ -f "$KEY_FILE" ] || need_cert=1
+if [ "$need_cert" -eq 0 ]; then
+    python3 - "$CERT_FILE" <<'PYCHK' || need_cert=1
+import ipaddress, sys
+from cryptography import x509
+
+cert = x509.load_pem_x509_certificate(open(sys.argv[1], "rb").read())
+sans = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+ips = sans.get_values_for_type(x509.IPAddress)
+sys.exit(0 if ipaddress.IPv6Address("::1") in ips else 1)
+PYCHK
+    if [ "$need_cert" -eq 1 ]; then
+        echo "entrypoint: existing cert lacks [::1] in SAN — regenerating" >&2
+    fi
+fi
+
+if [ "$need_cert" -eq 1 ]; then
     python3 - <<'EOF' && echo "entrypoint: self-signed certificate generated ($CERT_FILE)" \
         || echo "entrypoint: WARNING: cert generation failed — UI will serve plain HTTP" >&2
 from cryptography import x509
@@ -36,6 +60,7 @@ cert = (
         x509.SubjectAlternativeName([
             x509.DNSName("localhost"),
             x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+            x509.IPAddress(ipaddress.ip_address("::1")),
         ]),
         critical=False,
     )
