@@ -159,6 +159,29 @@ export function dispatch(action) {
             break;
         }
 
+        // A chunk was found in the persistent audio cache during session
+        // hydration (chunks before the resume point are never requested by the
+        // pump, so without this they would stay invisible despite being on
+        // disk). Unlike AUDIO_PART this must NOT auto-start playback: it only
+        // makes already-downloaded audio addressable in the UI.
+        case 'CHUNK_CACHED': {
+            if (state.finished) break; // I2
+            const i = action.chunkIdx;
+            const c = state.chunks[i];
+            if (!c || c.state === 'downloaded') break;
+            const n = typeof action.bytes === 'number'
+                ? action.bytes : (action.bytes?.length || 0);
+            c.audio = {
+                url: action.url,
+                kb: Math.round(n / 1024),
+                genTime: null,
+                pin: action.pin || state.pin || '',
+            };
+            c.state = 'downloaded';
+            state.totalBytes += n;
+            break;
+        }
+
         case 'AUDIO_PART': {
             if (state.finished) break; // I2
             const i = action.chunkIdx;

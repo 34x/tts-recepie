@@ -143,6 +143,38 @@ test('I4: Subsequent AUDIO_PART does not stop active playback', () => {
     assert.equal(s.chainPlaying, true, 'chain should not have been interrupted');
 });
 
+test('CHUNK_CACHED makes a cached chunk visible without starting playback', () => {
+    dispatch({ type: 'START_STREAM', resumeAt: 3 });
+    dispatch({ type: 'SET_TOTAL', count: 6 });
+    dispatch({ type: 'METADATA', chunks: ['a','b','c','d','e','f'] });
+    dispatch({ type: 'CHUNK_CACHED', chunkIdx: 1, bytes: new Uint8Array(2048), url: 'blob:hydrated-1' });
+    const s = getState();
+    assert.equal(s.chunks[1].state, 'downloaded');
+    assert.equal(s.chunks[1].audio.url, 'blob:hydrated-1');
+    assert.equal(s.chunks[1].audio.kb, 2);
+    assert.equal(s.playIdx, -1, 'hydration must not move the play cursor');
+    assert.equal(s.chainPlaying, false, 'hydration must not start playback');
+    assert.equal(downloadedCount(s), 1);
+    assert.equal(chunkStatus(1), 'ready', 'visible as ready, not active');
+});
+
+test('CHUNK_CACHED twice does not double-count bytes', () => {
+    setupStream(2);
+    dispatch({ type: 'CHUNK_CACHED', chunkIdx: 0, bytes: new Uint8Array(1024), url: 'blob:a' });
+    dispatch({ type: 'CHUNK_CACHED', chunkIdx: 0, bytes: new Uint8Array(1024), url: 'blob:b' });
+    assert.equal(getState().totalBytes, 1024);
+    assert.equal(getState().chunks[0].audio.url, 'blob:a');
+});
+
+test('CHUNK_CACHED is ignored after the session finished', () => {
+    setupStream(1);
+    sendPart(0);
+    dispatch({ type: 'CHUNK_ENDED' });
+    assert.equal(getState().finished, true);
+    dispatch({ type: 'CHUNK_CACHED', chunkIdx: 0, bytes: new Uint8Array(1), url: 'blob:late' });
+    assert.equal(getState().chunks[0].audio.url, 'blob:test-0');
+});
+
 // ────────────────────────────────────────────────────────────────────────────
 console.log('\nNormal flow:');
 

@@ -141,9 +141,43 @@ export function startChunked(opts) {
     _session = { text, voice, model, instruct, backend, chunks, pin,
                  entryId: library.idFor(text) };
     _cacheReported = { read: false, write: false };  // fresh latch per session
+    // Make cached audio before the resume point visible/playable. The pump
+    // only walks [resume -> end], so without this those chunks look pending
+    // even though they are on disk (and are excluded from Download).
+    _hydratePrefix(_session, resume);
     _abortPump();                    // cancel any previous session's pump
     const gen = _pumpGen;            // capture this session's generation
     _pump(resume, gen, chunks.length - 1);
+}
+
+/**
+ * Mark chunks [0, resume) that already exist in the audio cache as downloaded.
+ * Deliberately does NOT move the play cursor (unlike AUDIO_PART): hydration is
+ * about visibility, the resume point still decides where playback starts.
+ */
+async function _hydratePrefix(session, resume) {
+    const { chunks, voice, model, instruct, backend, pin } = session;
+    for (let i = 0; i < resume && i < chunks.length; i++) {
+        if (_session !== session) return;   // superseded by a new session
+        let rec = null;
+        try {
+            rec = await cacheGet(recordId({
+                input: chunks[i], voice, model, instruct, backend,
+            }));
+        } catch (e) {
+            _reportCacheFailure('read', e);
+            return;
+        }
+        if (_session !== session) return;
+        if (!rec?.audio) continue;
+        if (typeof Blob !== 'undefined' && !(rec.audio instanceof Blob)) continue;
+        let url;
+        try { url = URL.createObjectURL(rec.audio); } catch { continue; }
+        dispatch({
+            type: 'CHUNK_CACHED', chunkIdx: i,
+            url, bytes: rec.audio.size || 0, pin,
+        });
+    }
 }
 
 /**
