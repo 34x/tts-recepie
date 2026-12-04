@@ -182,6 +182,16 @@ export function dispatch(action) {
             break;
         }
 
+        // A chunk cannot be fetched (offline cache-only mode, or the origin
+        // is unreachable) and is not in the cache. Unlike RETRY_FAILED this
+        // marks the chunk errored WITHOUT a per-chunk toast — the session-wide
+        // NOTIFY already told the user why; N toasts would be noise.
+        case 'CHUNK_UNAVAILABLE': {
+            const c = state.chunks[action.idx];
+            if (c && c.state !== 'downloaded') c.state = 'errored';
+            break;
+        }
+
         case 'AUDIO_PART': {
             if (state.finished) break; // I2
             const i = action.chunkIdx;

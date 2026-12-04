@@ -16,11 +16,42 @@ import { beginChunked, sendPart, rearmChunked, completeChunked } from './playbac
 import { computePin } from './settingsPin.js';
 import { recordId, save as cacheSave, get as cacheGet } from './audioCache.js';
 import { library } from './library.js';
+import { decideReconnect } from './reconnect.js';
 
 const API = '/api/audio/speech';
 const MAX_ATTEMPTS = 3;      // 1 initial + 2 retries
 const BACKOFF_MS = [500, 2000];
 const CONCURRENCY = 1;       // max in-flight chunk requests (1 = strictly one after another)
+
+// ── Network availability (cache-only mode) ──────────────────────────────────
+// A chunk fetch that rejects (TypeError) is ambiguous: the browser is offline
+// OR the self-signed-cert exception was dropped OR the server is down — all
+// three reject identically from JS. Never conclude "offline" from the
+// rejection alone: classify with decideReconnect() (HEAD to origin, then a
+// public URL). Cert-loss reports as 'go' (internet up, origin not answering),
+// which is a reconnect remedy, not an offline one.
+let _networkMode = 'unknown';   // 'unknown' | 'ok' | 'offline' | 'unreachable'
+let _networkChecked = false;    // probe at most once per session
+
+const NETWORK_MESSAGES = {
+    offline: 'Offline — playing cached audio only.',
+    unreachable: "Can't reach the server — use Reload & reconnect.",
+};
+
+/** Map a decideReconnect() result to a pump mode. Pure — unit-tested. */
+export function networkModeFromDecision(decision) {
+    switch (decision) {
+        case 'offline':
+        case 'no-internet': return 'offline';
+        case 'go': return 'unreachable';
+        default: return 'ok'; // 'reachable' or anything unexpected
+    }
+}
+
+/** True when the pump must not attempt the network for a cache miss. */
+export function skipNetwork(mode) {
+    return mode === 'offline' || mode === 'unreachable';
+}
 
 /**
  * Chunk sizes for a session. A remembered parameter set carries its own sizes
@@ -141,6 +172,14 @@ export function startChunked(opts) {
     _session = { text, voice, model, instruct, backend, chunks, pin,
                  entryId: library.idFor(text) };
     _cacheReported = { read: false, write: false };  // fresh latch per session
+    _networkMode = 'unknown';
+    _networkChecked = false;
+    // Fast, safe path: no interface up means no network — no probe needed.
+    // (onLine=true is unreliable the other way, so it only short-circuits here.)
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        _networkMode = 'offline';
+        dispatch({ type: 'NOTIFY', msg: NETWORK_MESSAGES.offline });
+    }
     // Make cached audio before the resume point visible/playable. The pump
     // only walks [resume -> end], so without this those chunks look pending
     // even though they are on disk (and are excluded from Download).
@@ -226,6 +265,13 @@ function _pump(start, gen, last) {
             return rec.audio;   // Blob — bypasses CHUNK_FETCHING spinner phase
         }
 
+        // Cache-only mode: do not attempt the network for a miss. The chunk is
+        // genuinely unavailable; mark it errored once (no per-chunk toast).
+        if (skipNetwork(_networkMode)) {
+            dispatch({ type: 'CHUNK_UNAVAILABLE', idx });
+            return null;
+        }
+
         dispatch({ type: 'CHUNK_FETCHING', idx }); // row shows a spinner while in flight
         for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
             if (stale()) return null;
@@ -264,6 +310,29 @@ function _pump(start, gen, last) {
                 return null;
             } catch (e) {
                 if (stale() || e.name === 'AbortError') return null;
+                // First network-level rejection: classify the reason once. A
+                // rejection is NOT proof of offline — it may be a dropped cert
+                // exception, which decideReconnect reports as 'go'.
+                if (_networkMode === 'unknown' && !_networkChecked) {
+                    _networkChecked = true;
+                    try {
+                        const onLine = typeof navigator !== 'undefined' ? navigator.onLine : true;
+                        _networkMode = networkModeFromDecision(await decideReconnect({ onLine }));
+                    } catch {
+                        _networkMode = 'ok'; // probe blew up — keep retrying
+                    }
+                    if (skipNetwork(_networkMode)) {
+                        dispatch({ type: 'NOTIFY', msg: NETWORK_MESSAGES[_networkMode] });
+                        dispatch({ type: 'CHUNK_UNAVAILABLE', idx });
+                        return null;
+                    }
+                    // 'ok': the origin actually answers — fall through to retry.
+                }
+                if (skipNetwork(_networkMode)) {
+                    // Already classified on an earlier chunk.
+                    dispatch({ type: 'CHUNK_UNAVAILABLE', idx });
+                    return null;
+                }
                 if (attempt < MAX_ATTEMPTS) {
                     dispatch({ type: 'RETRY_SCHEDULED', chunkIdx: idx, code: 0, attempt });
                     await sleep(BACKOFF_MS[Math.min(attempt - 1, BACKOFF_MS.length - 1)]);

@@ -143,6 +143,25 @@ test('I4: Subsequent AUDIO_PART does not stop active playback', () => {
     assert.equal(s.chainPlaying, true, 'chain should not have been interrupted');
 });
 
+test('CHUNK_UNAVAILABLE marks a chunk errored without a toast or status change', () => {
+    setupStream(3);
+    const before = getState().statusText;
+    dispatch({ type: 'CHUNK_UNAVAILABLE', idx: 1 });
+    const s = getState();
+    assert.equal(s.chunks[1].state, 'errored');
+    assert.equal(s.error, null, 'no error toast for cache-only misses');
+    assert.equal(s.statusText, before, 'no per-chunk status churn');
+    assert.equal(chunkStatus(1), 'error');
+});
+
+test('CHUNK_UNAVAILABLE never downgrades a downloaded chunk', () => {
+    setupStream(3);
+    sendPart(1);
+    dispatch({ type: 'CHUNK_UNAVAILABLE', idx: 1 });
+    assert.equal(getState().chunks[1].state, 'downloaded');
+    assert.ok(getState().chunks[1].audio);
+});
+
 test('CHUNK_CACHED makes a cached chunk visible without starting playback', () => {
     dispatch({ type: 'START_STREAM', resumeAt: 3 });
     dispatch({ type: 'SET_TOTAL', count: 6 });
