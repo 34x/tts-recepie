@@ -10,7 +10,15 @@
 // The default backing store is localStorage (lazy — importing this module in
 // a non-browser context such as tests does not throw).
 
+import { computePin } from './settingsPin.js';
+
 const LIBRARY_KEY = 'tts-ui.library';
+
+// How many distinct parameter sets per entry are remembered. Each variant is
+// the exact backend/model/voice/instruct + chunk sizes used to generate a set
+// of cached chunks. The audio cache is keyed by the request, so replaying a
+// given set offline requires replaying with THAT set, not only the newest one.
+export const MAX_VARIANTS = 8;
 
 // Cap on stored text, measured in UTF-16 code units (JS string length).
 // localStorage accounts usage as UTF-16, so this is ~2× the byte budget.
@@ -65,8 +73,46 @@ export function createLibrary(store = makeLocalStore(), opts = {}) {
         if (!raw) return [];
         try {
             const arr = JSON.parse(raw);
-            return Array.isArray(arr) ? arr : [];
+            if (!Array.isArray(arr)) return [];
+            // Legacy entries predate variants — normalize so callers never
+            // have to guard the field.
+            return arr.map((e) => ({
+                ...e,
+                variants: Array.isArray(e.variants) ? e.variants : [],
+            }));
         } catch { return []; }
+    }
+
+    /** Keep only the fields that affect the request; drop anything else. */
+    function sanitizeVariant(v) {
+        if (!v || typeof v !== 'object') return null;
+        const str = (x) => (typeof x === 'string' ? x : '');
+        const num = (x, d) => (Number.isFinite(x) ? Math.trunc(x) : d);
+        return {
+            backend: str(v.backend),
+            model: str(v.model),
+            voice: str(v.voice),
+            instruct: str(v.instruct),
+            chunk: {
+                target: num(v.chunk?.target, 200),
+                hard: num(v.chunk?.hard, 1000),
+            },
+        };
+    }
+
+    /** Identity of a parameter set: pin covers the four request fields, the
+     *  chunk sizes are separate because they change the chunk texts/indices. */
+    function variantKey(v) {
+        return computePin(v) + '|' + v.chunk.target + '|' + v.chunk.hard;
+    }
+
+    /** Newest-first, deduped, capped. `prev` order is preserved for the rest. */
+    function mergeVariant(prev, variant) {
+        const v = sanitizeVariant(variant);
+        if (!v) return prev;
+        const key = variantKey(v);
+        const rest = prev.map(sanitizeVariant).filter(Boolean);
+        return [v, ...rest.filter((x) => variantKey(x) !== key)].slice(0, MAX_VARIANTS);
     }
 
     function persist(entries) {
@@ -108,20 +154,24 @@ export function createLibrary(store = makeLocalStore(), opts = {}) {
         },
 
         /** Add or refresh a text. Dedupes by normalized content; returns list.
-         *  Re-saving preserves the entry's remembered `lastChunk`. */
-        save(text) {
+         *  Re-saving preserves the entry's `lastChunk` and all remembered
+         *  parameter variants. A `variant` passed here is moved to the front
+         *  (most recently used) and replaces an equal one. */
+        save(text, variant = null) {
             const norm = normalize(text);
             if (!norm) return this.list();
             const id = djb2(norm);
             const existing = load();
             const prior = existing.find(e => e.id === id);
             const entries = existing.filter(e => e.id !== id);
+            const variants = mergeVariant(prior?.variants || [], variant);
             entries.push({
                 id,
                 text,
                 chars: text.length,
                 lastUsedAt: now(),
                 lastChunk: prior ? prior.lastChunk : 0,
+                variants,
             });
             return persist(evict(entries));
         },

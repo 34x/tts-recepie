@@ -14,3 +14,15 @@ test('chunkedPlayback: beginChunked(START_STREAM) precedes METADATA + SET_TOTAL'
     assert.ok(mBegin.index < mMeta.index && mMeta.index < mTotal.index,
         'beginChunked must run before METADATA before SET_TOTAL');
 });
+test('chunkedPlayback: remembered chunk sizes win over /config sizes', async () => {
+    const { resolveChunkSizes } = await import('./chunkedPlayback.js');
+    assert.deepEqual(
+        resolveChunkSizes({ target: 180, hard: 900 }, { target: 200, hard: 1000 }),
+        { target: 180, hard: 900 });
+    assert.deepEqual(
+        resolveChunkSizes(undefined, { target: 200, hard: 1000 }),
+        { target: 200, hard: 1000 });
+    assert.deepEqual(
+        resolveChunkSizes({ target: 'x', hard: 900 }, { target: 200, hard: 1000 }),
+        { target: 200, hard: 1000 });
+});

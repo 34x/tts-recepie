@@ -220,5 +220,63 @@ test('unavailable store (null read) yields empty list', () => {
     assert.deepEqual(lib.list(), []);
 });
 
+
+console.log('\nParameter variants:');
+
+test('save records the generating parameter set', () => {
+    const lib = createLibrary(makeFakeStore(), { now: clock().now });
+    lib.save('multi', { backend: 'piper', model: 'piper', voice: 'amy', instruct: '', chunk: { target: 200, hard: 1000 } });
+    const e = lib.get(lib.idFor('multi'));
+    assert.equal(e.variants.length, 1);
+    assert.equal(e.variants[0].voice, 'amy');
+    assert.equal(e.variants[0].chunk.target, 200);
+});
+
+test('a second parameter set is added, newest first, both kept', () => {
+    const lib = createLibrary(makeFakeStore(), { now: clock().now });
+    const a = { backend: 'piper', model: 'piper', voice: 'amy', instruct: '', chunk: { target: 200, hard: 1000 } };
+    const b = { backend: 'kitten', model: 'mini', voice: 'bella', instruct: 'calm', chunk: { target: 180, hard: 900 } };
+    lib.save('multi', a);
+    lib.save('multi', b);                       // re-speaking the same text
+    const e = lib.get(lib.idFor('multi'));
+    assert.deepEqual(e.variants.map(v => v.voice), ['bella', 'amy']);
+});
+
+test('re-saving the same set moves it to the front without duplicating', () => {
+    const lib = createLibrary(makeFakeStore(), { now: clock().now });
+    const a = { backend: 'piper', model: '', voice: 'amy', instruct: '', chunk: { target: 200, hard: 1000 } };
+    const b = { backend: 'piper', model: '', voice: 'bob', instruct: '', chunk: { target: 200, hard: 1000 } };
+    lib.save('multi', a);
+    lib.save('multi', b);
+    lib.save('multi', a);
+    const e = lib.get(lib.idFor('multi'));
+    assert.deepEqual(e.variants.map(v => v.voice), ['amy', 'bob']);
+});
+
+test('a plain save (no variant) preserves all remembered sets', () => {
+    const lib = createLibrary(makeFakeStore(), { now: clock().now });
+    const a = { backend: 'piper', model: '', voice: 'amy', instruct: '', chunk: { target: 200, hard: 1000 } };
+    lib.save('multi', a);
+    lib.save('multi');                          // e.g. re-save without params
+    assert.equal(lib.get(lib.idFor('multi')).variants.length, 1);
+});
+
+test('variants are capped, newest kept', () => {
+    const lib = createLibrary(makeFakeStore(), { now: clock().now });
+    for (let i = 0; i < 12; i++) {
+        lib.save('multi', { backend: 'b', model: 'm', voice: 'v' + i, instruct: '', chunk: { target: 200, hard: 1000 } });
+    }
+    const e = lib.get(lib.idFor('multi'));
+    assert.equal(e.variants.length, 8);
+    assert.equal(e.variants[0].voice, 'v11');
+});
+
+test('legacy entries without variants read as an empty list', () => {
+    const store = makeFakeStore();
+    store.write(JSON.stringify([{ id: 'x', text: 'old', chars: 3, lastUsedAt: 1, lastChunk: 2 }]));
+    const lib = createLibrary(store, { now: clock().now });
+    assert.deepEqual(lib.get('x').variants, []);
+});
+
 console.log(`\n${passed + failed} tests: ${passed} passed, ${failed} failed\n`);
 process.exit(failed > 0 ? 1 : 0);

@@ -3,10 +3,11 @@ import { getState, dispatch, subscribe, __actions, ICONS } from './state.js';
 import { SVG_ICONS } from './icons.js';
 import * as render from './render.js';
 import * as playback from './playback.js';
-import { fetchConfig } from './api.js';
+import { fetchConfig, getChunkSizes } from './api.js';
 import { startChunked, seekChunked, endChunked, pumpCovers } from './chunkedPlayback.js';
 import { library } from './library.js';
-import { removeByEntry } from './audioCache.js';
+import { removeByEntry, get as cacheGet } from './audioCache.js';
+import { chunkSizesFrom, chooseVariant } from './variantPick.js';
 import { cleanText } from './textNormalizer.js';
 import * as theme from './theme.js';
 import { createSettingsStore } from './settings.js';
@@ -182,7 +183,38 @@ function buildPayload() {
     };
 }
 
-async function speak(resumeAt = 0) {
+/** Best-effort: reflect the parameters being replayed in the settings panel. */
+function applyVariantToSelectors(v) {
+    if (!v) return;
+    const modelSel = document.getElementById('model');
+    for (const o of modelSel.options) {
+        if (o.value === (v.backend || '') && (o.dataset.model || '') === (v.model || '')) {
+            modelSel.selectedIndex = o.index;
+            break;
+        }
+    }
+    const voiceSel = document.getElementById('voice');
+    if ([...voiceSel.options].some(o => o.value === (v.voice || ''))) voiceSel.value = v.voice || '';
+    const instr = document.getElementById('instruct');
+    if (instr) instr.value = v.instruct || '';
+}
+
+/**
+ * Pick the parameter set to replay an entry with. Delegated to variantPick so
+ * the choice is testable: live selection first, then every remembered set,
+ * probing the audio cache for the resume chunk.
+ */
+async function pickParams(entry) {
+    const ui = buildPayload();
+    return chooseVariant(entry, {
+        backend: ui.backend, model: ui.model, voice: ui.voice, instruct: ui.instruct,
+    }, {
+        cacheGet,
+        defaults: getChunkSizes({ target: 200, hard: 1000 }),
+    });
+}
+
+async function speak(resumeAt = 0, params = null) {
     // Normalize BEFORE chunking and BEFORE saving to the library, so every
     // backend synthesizes the same cleaned text and the library stores the
     // cleaned version (never the raw, emoji-laden one). When the setting is
@@ -193,22 +225,34 @@ async function speak(resumeAt = 0) {
     const text = settingsStore.get().normalizeText ? cleanText(raw.trim()) : raw.trim();
     if (!text) { showError('Enter some text first.'); return; }
 
+    // Explicit params (library replay) win over the live selectors. The same
+    // set is what keys the audio cache, so it must be recorded verbatim.
+    const base = buildPayload();
+    const p = params ? { ...base, ...params } : base;
+    const sizes = chunkSizesFrom(p, getChunkSizes({ target: 200, hard: 1000 }));
+    const variant = {
+        backend: p.backend, model: p.model, voice: p.voice,
+        instruct: p.instruct, chunk: sizes,
+    };
+
     // Auto-save every synthesis to the library (button + paste paths both
     // funnel through here). Dedupe/refresh are handled by the store, which
-    // also preserves any remembered resume position.
+    // preserves the resume position and every remembered parameter set.
     try {
-        library.save(text);
+        library.save(text, variant);
         activeEntryId = library.idFor(text);
     } catch (e) { console.warn('library:', e); }
+    if (params) applyVariantToSelectors(variant);
 
     startChunked({
         text,
-        ...buildPayload(), // voice, model, instruct from the UI controls
-        getResumeAt: () => resumeAt, // start at requested chunk (client concern)
+        backend: p.backend, model: p.model, voice: p.voice, instruct: p.instruct,
+        chunk: sizes,                 // chunk boundaries must match the cache key
+        getResumeAt: () => resumeAt,  // start at requested chunk (client concern)
     });
 }
 
-document.getElementById('go').addEventListener('click', speak);
+document.getElementById('go').addEventListener('click', () => speak());
 
 // ── Clear / back to input ────────────────────────────────────────────────
 
@@ -244,7 +288,7 @@ document.getElementById('library-back-btn').addEventListener('click', () => {
 });
 
 // Tap a row → load text and start playback, exactly like input's Speak.
-document.getElementById('library-list').addEventListener('click', (e) => {
+document.getElementById('library-list').addEventListener('click', async (e) => {
     const del = e.target.closest('[data-action="delete"]');
     if (del) {
         // Evict the entry's cached audio before/alongside removing the entry
@@ -270,7 +314,8 @@ document.getElementById('library-list').addEventListener('click', (e) => {
     const entry = library.get(row.dataset.id);
     if (!entry) return;
     document.getElementById('text').value = entry.text;
-    speak(entry.lastChunk || 0);
+    const params = await pickParams(entry);
+    speak(entry.lastChunk || 0, params);
 });
 
 // ── Navigation controls (imperative: call playback directly) ─────────────

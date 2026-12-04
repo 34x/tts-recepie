@@ -22,6 +22,18 @@ const MAX_ATTEMPTS = 3;      // 1 initial + 2 retries
 const BACKOFF_MS = [500, 2000];
 const CONCURRENCY = 1;       // max in-flight chunk requests (1 = strictly one after another)
 
+/**
+ * Chunk sizes for a session. A remembered parameter set carries its own sizes
+ * because chunk texts (and therefore cache keys) depend on them; otherwise use
+ * the /config-derived fallback.
+ */
+export function resolveChunkSizes(chunk, fallback) {
+    if (chunk && Number.isFinite(chunk.target) && Number.isFinite(chunk.hard)) {
+        return { target: Math.trunc(chunk.target), hard: Math.trunc(chunk.hard) };
+    }
+    return fallback;
+}
+
 // ── Session state (module-level: one chunked session at a time) ──────────────
 // The pump is restartable: seekChunked() aborts the in-flight requests of the
 // current pump (network-level cancel — no orphaned downloads) and starts a new
@@ -104,9 +116,11 @@ export function startChunked(opts) {
         getResumeAt,    // () -> first chunk index to fetch/play (client concern)
     } = opts;
 
-    // Chunk sizes come from /config (server env: TTS_CHUNK_CHARS /
-    // TTS_CHUNK_HARD), falling back to chunker.js defaults.
-    const sizes = getChunkSizes({ target: 200, hard: 1000 });
+    // Chunk sizes come from the caller when replaying a remembered parameter
+    // set (the cache key is computed from these chunk texts, so they must match
+    // the sizes that generated the cached audio). Otherwise they come from
+    // /config, falling back to the chunker.js defaults.
+    const sizes = resolveChunkSizes(opts.chunk, getChunkSizes({ target: 200, hard: 1000 }));
     const chunks = chunkText(text, sizes.target, sizes.hard);
     if (!chunks.length) {
         dispatch({ type: 'STREAM_ERROR', msg: 'Nothing to synthesize.' });

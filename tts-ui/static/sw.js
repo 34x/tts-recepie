@@ -40,6 +40,7 @@ const STATIC_ASSETS = [
     '/library.js',
     '/audioCache.js',
     '/reconnect.js',
+    '/variantPick.js',
     '/icons/icon-192.png',
     '/icons/icon-512.png',
     '/silence.mp3'
