@@ -59,12 +59,52 @@ function restoreVoice(saved) {
     }
 }
 
+const CONFIG_KEY = 'tts-ui.config';
+
+function defaultStorage() {
+    try { return globalThis.localStorage || null; } catch { return null; }
+}
+
+/**
+ * Persist the last successful /config. The service worker also caches it, but
+ * that cache is not durable across a deploy and is absent on the first offline
+ * load; this snapshot is the last-resort source for backend/model/voice names
+ * and chunk sizes. Without them the UI cannot rebuild the request body that
+ * keys the audio cache, so every offline lookup misses. Returns false when
+ * storage is unavailable (never throws).
+ */
+export function saveConfigSnapshot(cfg, storage = defaultStorage()) {
+    if (!storage) return false;
+    try { storage.setItem(CONFIG_KEY, JSON.stringify(cfg)); return true; }
+    catch { return false; }
+}
+
+/** Last saved /config, or null. Malformed/absent data is a miss, not an error. */
+export function readConfigSnapshot(storage = defaultStorage()) {
+    if (!storage) return null;
+    try {
+        const cfg = JSON.parse(storage.getItem(CONFIG_KEY) || 'null');
+        return cfg && typeof cfg === 'object' ? cfg : null;
+    } catch { return null; }
+}
+
 /**
  * Fetch /config and populate the model/voice selectors.
- * Returns a Promise that resolves when population is done (or rejects on network error).
+ * Network (through the SW cache) first; on failure, fall back to the last
+ * saved snapshot so an offline boot still has the settings that key the audio
+ * cache. Resolves when population is done (or when nothing is available).
  */
 export function fetchConfig(onPopulated) {
-    return fetch('/config').then(r => r.json()).then(cfg => {
+    return fetch('/config')
+        .then(r => r.json())
+        .then(cfg => { saveConfigSnapshot(cfg); applyConfig(cfg, onPopulated); })
+        .catch(() => {
+            const snap = readConfigSnapshot();
+            if (snap) applyConfig(snap, onPopulated);
+        });
+}
+
+function applyConfig(cfg, onPopulated) {
         const backends = cfg.backends || [];
         const modelsByBackend = cfg.models || {};
         const voicesByBackend = cfg.voices || {};
@@ -146,5 +186,4 @@ export function fetchConfig(onPopulated) {
         document.getElementById('voice').addEventListener('change', saveSelection);
 
         if (onPopulated) onPopulated(backends);
-    }).catch(() => {});
 }

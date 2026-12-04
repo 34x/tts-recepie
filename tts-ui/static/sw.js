@@ -12,6 +12,10 @@
 // bump the version. Network-first makes deploys take effect immediately;
 // the cache remains only as an offline fallback.
 const CACHE = 'tts-ui-v13';
+// Dynamic data that must survive a shell deploy. activate() never deletes it:
+// losing /config would leave offline boots with no backend/model/voice names,
+// which changes the audio-cache key and makes every cached chunk unreachable.
+const RUNTIME_CACHE = 'tts-ui-runtime';
 
 // Precache on install — used for offline fallback, NOT authoritative.
 const STATIC_ASSETS = [
@@ -59,7 +63,9 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
     e.waitUntil(
         caches.keys().then((keys) =>
-            Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))
+            Promise.all(keys
+                .filter((k) => k !== CACHE && k !== RUNTIME_CACHE)
+                .map((k) => caches.delete(k)))
         )
     );
     self.clients.claim();
@@ -87,11 +93,17 @@ self.addEventListener('fetch', (e) => {
             fetch(e.request).then((resp) => {
                 if (resp.ok) {
                     const clone = resp.clone();
-                    caches.open(CACHE).then((cache) => cache.put(e.request, clone));
+                    e.waitUntil(caches.open(RUNTIME_CACHE)
+                        .then((cache) => cache.put(e.request, clone)));
                 }
                 return resp;
             }).catch(() =>
-                caches.match(e.request).then((c) => c || Response.error())
+                caches.match(e.request, { cacheName: RUNTIME_CACHE })
+                    // Migration: older versions cached /config in the shell
+                    // cache. Read it once more so the update itself does not
+                    // break the first offline boot.
+                    .then((c) => c || caches.match(e.request))
+                    .then((c) => c || Response.error())
             )
         );
         return;
