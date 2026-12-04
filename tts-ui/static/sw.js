@@ -35,6 +35,7 @@ const STATIC_ASSETS = [
     '/textNormalizer.js',
     '/library.js',
     '/audioCache.js',
+    '/reconnect.js',
     '/icons/icon-192.png',
     '/icons/icon-512.png',
     '/silence.mp3'
