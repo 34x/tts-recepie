@@ -1,5 +1,6 @@
 // ── render.js — DOM reconciliation from state (idempotent) ────────────────
 import { chunkStatus, SPEECH_RATE, CHUNK_ICONS, ICONS, downloadedCount } from './state.js';
+import { BUILD } from './version.js';
 import { SVG_ICONS } from './icons.js';
 import { deriveTitle, progressSuffix } from './navTitle.js';
 import { renderDownloadBar, renderPlayBar } from './progressBar.js';
@@ -108,6 +109,7 @@ export function syncTitle(state = null) {
         title = deriveTitle(_dom.textEl?.value || '');
     }
     title = (title || 'TTS').trim();
+    if (BUILD) title += ` · ${BUILD}`;
     if (document.title !== title) document.title = title;
 }
 

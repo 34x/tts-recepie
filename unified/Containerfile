@@ -49,6 +49,14 @@ RUN chmod +x ./entrypoint-backend.sh
 # --- UI code (served by process 2) ---
 COPY tts-ui/server.py        /app/ui/server.py
 COPY tts-ui/static/          /app/ui/static/
+# Build identity: a short content hash of the shipped static UI, written into
+# version.js so the running PWA can display which bundle it is (title suffix +
+# Settings panel). version.js is excluded from the hash (it is the file being
+# written) but stays part of the module graph. Deterministic for a given set
+# of files; any JS/CSS/HTML/asset change produces a new id.
+RUN cd /app/ui/static \
+ && BUILD="$(find . -type f ! -name version.js -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-8)" \
+ && printf 'export const BUILD = "%s";\n' "$BUILD" > version.js
 
 # --- Supervisor config ---
 COPY unified/supervisord.conf /etc/supervisord.conf

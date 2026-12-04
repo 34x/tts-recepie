@@ -12,6 +12,7 @@ import { cleanText } from './textNormalizer.js';
 import * as theme from './theme.js';
 import { createSettingsStore } from './settings.js';
 import * as reconnect from './reconnect.js';
+import { BUILD } from './version.js';
 
 // ── Init ────────────────────────────────────────────────────────────────
 
@@ -70,6 +71,7 @@ document.getElementById('prev-chunk').innerHTML = SVG_ICONS.prev;
 document.getElementById('next-chunk').innerHTML = SVG_ICONS.next;
 document.getElementById('download-btn').textContent = ICONS.download;
 document.getElementById('library-btn').querySelector('.icon-btn-icon').textContent = ICONS.library;
+document.getElementById('build-tag').textContent = 'Build ' + BUILD;
 
 // Subscribe: sync DOM on every state change (pixels only — no audio side effects)
 subscribe((state) => { render.syncUI(state); });
