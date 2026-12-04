@@ -72,6 +72,7 @@ document.getElementById('next-chunk').innerHTML = SVG_ICONS.next;
 document.getElementById('download-btn').textContent = ICONS.download;
 document.getElementById('library-btn').querySelector('.icon-btn-icon').textContent = ICONS.library;
 document.getElementById('build-tag').textContent = 'Build ' + BUILD;
+document.getElementById('build-badge').textContent = BUILD;
 
 // Subscribe: sync DOM on every state change (pixels only — no audio side effects)
 subscribe((state) => { render.syncUI(state); });

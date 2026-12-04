@@ -61,8 +61,11 @@ function event(request) {
     };
 }
 
+const SHELL_CACHE = (SRC.match(/const CACHE = '([^']+)'/) || [])[1];
+
 test('activate keeps the runtime cache and deletes stale shell caches', async () => {
-    const sw = loadSW({ keys: ['tts-ui-v12', 'tts-ui-v13', 'tts-ui-runtime'] });
+    assert.ok(SHELL_CACHE, 'CACHE constant must be present');
+    const sw = loadSW({ keys: ['tts-ui-v12', SHELL_CACHE, 'tts-ui-runtime'] });
     const e = event('https://x/');
     sw.handlers.activate(e);
     await e._p;
@@ -80,7 +83,7 @@ test('/config is written to the runtime cache, not the versioned shell cache', a
     await e._p; // waitUntil promise may be what respondWith holds; both settle
     assert.ok(sw.puts.some(([name, url]) => name === 'tts-ui-runtime' && url === 'https://x/config'),
         `expected a runtime-cache put, got ${JSON.stringify(sw.puts)}`);
-    assert.ok(!sw.puts.some(([name]) => name === 'tts-ui-v13'));
+    assert.ok(!sw.puts.some(([name]) => name === SHELL_CACHE));
 });
 
 test('/config is served from the runtime cache when the network fails', async () => {

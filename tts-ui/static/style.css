@@ -126,6 +126,17 @@ body {
     user-select: none;
 }
 
+/* Always-visible build id next to the app heading (standalone PWA has no
+   title bar, so the document.title suffix is invisible there). */
+.build-badge {
+    font-size: 11px;
+    font-weight: normal;
+    color: var(--c-text-dim);
+    margin-left: var(--sp-2);
+    user-select: all;
+    letter-spacing: 0.02em;
+}
+
 /* Grouped topbar actions (library + settings) — keep a real gap so the
    buttons never sit flush against each other. */
 .topbar-actions {
