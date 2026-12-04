@@ -80,6 +80,22 @@ function _haltAudio() {
 }
 
 // Decision point: current chunk finished. Advance or finish?
+/**
+ * First chunk index >= `from` that has audio, or -1. Pure (no DOM, no
+ * module state) so it is unit-testable; holes in a document are skipped by
+ * `_onChunkEnded` and by the `sendPart` resume path.
+ */
+export function nextPlayableIndex(chunks, from) {
+    for (let i = from; i < chunks.length; i++) {
+        if (chunks[i]?.audio) return i;
+    }
+    return -1;
+}
+
+function _nextPlayable(from) {
+    return nextPlayableIndex(getState().chunks, from);
+}
+
 function _onChunkEnded(endedIdx) {
     const s = getState();
     // Stale-end guard: a seek moves playIdx while the OLD chunk's audio may
@@ -97,7 +113,18 @@ function _onChunkEnded(endedIdx) {
         // Next chunk is already downloaded — advance state and start audio together
         dispatch({ type: 'PLAY_AT', idx: next });
         _startAudioAt(next);
-    } else if (!s.finished && !streamComplete) {
+        return;
+    }
+    // A hole (errored / never downloaded) must not stop the listener when a
+    // later chunk is already on disk: skip to the next playable chunk. The
+    // hole keeps its error/absent glyph, so the skip is visible, not silent.
+    const playable = _nextPlayable(next);
+    if (playable >= 0) {
+        dispatch({ type: 'PLAY_AT', idx: playable });
+        _startAudioAt(playable);
+        return;
+    }
+    if (!s.finished && !streamComplete) {
         // Downloader still working, next chunk hasn't arrived yet — wait for it
         waitingForNext = true;
         console.log(`[playback] ⏳ waiting for chunk ${next}`);
@@ -159,10 +186,16 @@ export async function sendPart(idx, blob, isLast = false, pin = null) {
     const s = getState();
     console.log(`[tts-timing] CHUNK_ARRIVED(idxed) idx=${idx} +${(performance.now() - t0).toFixed(0)}ms`);
 
-    if (waitingForNext && idx === s.playIdx + 1) {
-        waitingForNext = false;
-        dispatch({ type: 'PLAY_AT', idx });
-        _startAudioAt(idx);
+    if (waitingForNext) {
+        // Resume at the first chunk >= playIdx+1 that has audio. `idx` is the
+        // chunk that just arrived, but an errored chunk before it means the
+        // listener should jump forward to THIS one, not wait for the hole.
+        const resumeAt = _nextPlayable(s.playIdx + 1);
+        if (resumeAt >= 0) {
+            waitingForNext = false;
+            dispatch({ type: 'PLAY_AT', idx: resumeAt });
+            _startAudioAt(resumeAt);
+        }
     } else if (!chunkedAudioStarted && idx >= chunkedStartAt) {
         chunkedAudioStarted = true;
         _startAudioAt(idx);
