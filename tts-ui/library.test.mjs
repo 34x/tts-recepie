@@ -1,7 +1,7 @@
 // ── library.test.mjs — unit tests for the text library store ──────────────
 // Run: node --no-warnings library.test.mjs
 import assert from 'node:assert/strict';
-import { createLibrary, djb2, normalize, LIBRARY_CAP_UNITS } from './static/library.js';
+import { createLibrary, fnv1a_64, normalize, LIBRARY_CAP_UNITS } from './static/library.js';
 
 let passed = 0;
 let failed = 0;
@@ -37,10 +37,10 @@ function clock(start = 1000) {
 
 console.log('\nHashing & normalization:');
 
-test('djb2 is stable and differs per content', () => {
-    assert.equal(djb2('hello'), djb2('hello'));
-    assert.notEqual(djb2('hello'), djb2('world'));
-    assert.equal(typeof djb2(''), 'string');
+test('fnv1a_64 is stable, hex-encoded, and differs per content', () => {
+    assert.equal(fnv1a_64('hello'), fnv1a_64('hello'));
+    assert.notEqual(fnv1a_64('hello'), fnv1a_64('world'));
+    assert.match(fnv1a_64(''), /^[0-9a-f]{16}$/);
 });
 
 test('normalize trims and collapses whitespace', () => {
@@ -55,7 +55,7 @@ test('save adds an entry', () => {
     const list = lib.list();
     assert.equal(list.length, 1);
     assert.equal(list[0].text, 'hello world');
-    assert.equal(list[0].chars, 11);
+    assert.equal(list[0].text.length, 11);
 });
 
 test('save dedupes by normalized content', () => {

@@ -2,6 +2,6 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "test": "find . -name \"*.test.mjs\" -exec node --no-warnings {} \\;"
+    "test": "set -e; for f in $(find . -name '*.test.mjs' | sort); do echo \"== $f ==\"; node --no-warnings \"$f\"; done"
   }
 }
