@@ -245,21 +245,24 @@ export function beginChunked(resumeAt = 0, pin = null) {
  * Blob URLs are intentionally NOT revoked — downloaded chunks stay playable.
  */
 export function rearmChunked(idx) {
-    if (!chunkedFinish) return; // no active chunked session
     const s = getState();
     const c = s.chunks[idx];
     if (!c) return;
     chunkedStartAt = idx;
     waitingForNext = false;
     if (c.audio) {
+        // Downloaded audio plays even after the pump finished
+        // (completeChunked() clears chunkedFinish). Seeking back after the
+        // stream is done must not be a silent no-op.
         chunkedAudioStarted = true; // suppress sendPart's auto-start for this idx
         _startAudioAt(idx);
-    } else {
-        chunkedAudioStarted = false;
-        // Seek target not downloaded yet: stop the chunk that was playing.
-        // Otherwise it keeps sounding (and its stale onended could fire) while
-        // the user waits for the new target — playback must follow the seek.
-        _haltAudio();
-        dispatch({ type: 'STATUS', text: `Fetching chunk ${idx + 1}…` });
+        return;
     }
+    if (!chunkedFinish) return; // no live session and nothing already on disk
+    chunkedAudioStarted = false;
+    // Seek target not downloaded yet: stop the chunk that was playing.
+    // Otherwise it keeps sounding (and its stale onended could fire) while
+    // the user waits for the new target — playback must follow the seek.
+    _haltAudio();
+    dispatch({ type: 'STATUS', text: `Fetching chunk ${idx + 1}…` });
 }

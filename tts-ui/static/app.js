@@ -216,7 +216,11 @@ async function speak(resumeAt = 0, params = null) {
     // idempotent, so the stored per-entry resume index (lastChunk) stays valid
     // across sessions.
     const raw = document.getElementById('text').value;
-    const text = settingsStore.get().normalizeText ? cleanText(raw.trim()) : raw.trim();
+    // Trim AFTER cleaning: cleanText strips a leading/trailing emoji but
+    // leaves the whitespace around it, so cleanText(raw.trim()) can come back
+    // with boundary spaces. The stored entry text and the replay text must be
+    // byte-identical or the cache spans (and audio-cache keys) drift.
+    const text = settingsStore.get().normalizeText ? cleanText(raw.trim()).trim() : raw.trim();
     if (!text) { showError('Enter some text first.'); return; }
 
     // Explicit params (library replay) win over the live selectors. The same
