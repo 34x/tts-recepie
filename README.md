@@ -68,10 +68,38 @@ The project is designed as a modular pipeline:
 - **Backends**: OpenAI-compatible servers that wrap various TTS engines.
 
 ### Request Lifecycle
-1. **Chunking**: Long text is split on sentence boundaries (~500 chars).
+1. **Chunking**: Long text is split on sentence boundaries by the client
+   (`tts-ui/static/chunker.js`, a parity-tested port of the server's
+   `chunk_text`). Target size comes from `/config` — `TTS_CHUNK_CHARS`
+   (default 200) and `TTS_CHUNK_HARD` (default 1000).
 2. **Synthesis**: Each chunk is sent to the backend as an OpenAI-style JSON request.
-3. **Streaming**: The proxy uses `/api/audio/speech` to deliver a single chunked mp3 response per request; the client splits long text into segments and fires one request per segment for perceived streaming.
-4. **Caching**: Identical text/voice requests are served instantly from an in-memory LRU cache.
+3. **Streaming**: The client fires one `/api/audio/speech` request per chunk and
+   plays each as it lands, so playback starts after the first chunk. A bounded
+   retry/backoff runs per chunk; a failed chunk is skipped, never faked.
+4. **Caching**: Two layers.
+   - Server: identical text/voice requests are served from an in-memory LRU.
+   - Client: every synthesized chunk is persisted in IndexedDB
+     (`tts-ui-audio`) as a block keyed by
+     `(library_id, start, len, model, voice)`, so previously generated texts
+     replay with **no network at all** — the source text is kept in the
+     library, a chunk's text is `text.slice(start, start+len)`.
+
+### Offline replay
+Once a text has been generated online, deleting the network does not break it:
+
+- `/config` falls back to the service-worker cache, then to the localStorage
+  snapshot, so the model/voice selectors still populate.
+- Replaying a library entry selects the parameter set whose resume chunk is
+  actually cached, and reflects it in the settings selectors.
+- A chunk that is not cached says so exactly: *"The chunk was not downloaded"*,
+  or *"The chunk is downloaded under different voices: …"* with one
+  `model-voice` line per cached set.
+- A **failsafe selector** in the player lists every cached model-voice for the
+  current chunk; picking one switches the global model+voice to it.
+
+Chunk sizes are part of the cache identity: changing `TTS_CHUNK_CHARS` or
+`TTS_CHUNK_HARD` re-slices the text, so audio cached under the old sizes is no
+longer hit by exact lookups.
 
 ---
 
@@ -141,6 +169,12 @@ The appliance is zero-config by default, but you can override settings in a `.en
 | `TTS_MODELS_ROOT` | `~/.cache/tts-models` | Root directory for all model weights |
 | `TTS_RUNTIME` | `podman` $\rightarrow$ `docker` | Force a specific container runtime |
 | `TTS_API_KEY` | *(none)* | Optional API key for the UI proxy |
+| `TTS_CHUNK_CHARS` | `200` | Target chunk size in chars (published in `/config`) |
+| `TTS_CHUNK_HARD` | `1000` | Hard cap for a single pathological sentence |
+
+> Chunk sizes are part of the client's audio-cache key. Changing either one
+> re-slices the text, so audio cached under the previous sizes will not be hit
+> by exact lookups (see *Offline replay*).
 
 ---
 

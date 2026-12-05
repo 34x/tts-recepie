@@ -38,9 +38,10 @@ Two deployment modes:
 
 ## Pipeline (request flow)
 
-1. **UI** (`tts-ui/`) — PWA (static JS: `app.js`, `state.js`, `render.js`,
-   `playback.js`, `library.js`, `api.js`). User types/pastes text, picks a
-   model/voice, taps Speak.
+1. **UI** (`tts-ui/`) — PWA (static JS, see “UI modules” below). User
+   types/pastes text, picks a model/voice, taps Speak. Long text is chunked
+   **client-side** and one request per chunk is issued; finished chunks are
+   persisted in IndexedDB so a previously generated text replays offline.
 
 2. **UI proxy** (`tts-ui/server.py`, Python). Serves static files,
    `/config` (backend + model discovery), and TTS endpoint(s):
@@ -70,7 +71,69 @@ Two deployment modes:
    **Adding a backend** = one container block in the template + its
    `pod/Containerfile.*`. Run: `python3 start_pod.py start|status|stop|restart|logs`.
 
-## Key contracts
+## UI modules (`tts-ui/static/`)
+
+Entry point is `/app.js` (module graph, no bundler). Every local import must
+be listed in `sw.js` `STATIC_ASSETS` — `precache.test.mjs` enforces it.
+
+| Module | Owns |
+|---|---|
+| `app.js` | event wiring, effects, SW registration |
+| `state.js` | the single state object + reducer (`dispatch`) |
+| `render.js` | DOM sync from state |
+| `playback.js` | every audio decision (start / continue / finish / seek) |
+| `chunkedPlayback.js` | per-chunk fetch pump, cache read/write, retries |
+| `chunker.js` | client-side chunking (must stay parity with `server.py`) |
+| `api.js` | `/config` fetch + snapshot, model/voice selectors, selection persistence |
+| `library.js` | saved-text store (localStorage) |
+| `audioCache.js` | audio block store (IndexedDB) |
+| `cacheLookup.js` | pure span/overlap queries, miss messages, failsafe options |
+| `variantPick.js` | which remembered parameter set to replay an entry with |
+| `textNormalizer.js` | deterministic text cleanup before chunking |
+| `settings.js`, `settingsPin.js` | settings blob, request fingerprint |
+| `reconnect.js`, `theme.js`, `navTitle.js`, `progressBar.js`, `icons.js` | UI plumbing |
+
+### Storage contract (all local — works with zero network)
+
+| Store | Where | Key | Holds |
+|---|---|---|---|
+| `tts-ui.library` | localStorage | entry `id` | `{id, text, lastUsedAt, lastChunk, variants}` |
+| `tts-ui.config` | localStorage | — | last successful `/config` (offline selector source) |
+| `tts-ui.selection` | localStorage | — | `{backend, model, voice}` |
+| `tts-ui-audio` v2 | IndexedDB | `['library_id','start','len','model','voice']` | one blob per chunk per parameter set |
+
+- `library_id` is `library.id` = 64-bit FNV-1a hex of the **normalized** text,
+  so it is content-derived and stable across sessions. It is the join key into
+  the entry's `text`; a chunk's text is `text.slice(start, start+len)` — never
+  stored in the block.
+- The block key is `(start, len, model, voice)`: **chunk sizes are part of the
+  cache identity**. Changing `TTS_CHUNK_CHARS`/`TTS_CHUNK_HARD` re-slices the
+  text, so old exact keys no longer match (the overlap query in
+  `cacheLookup.js` then reports the block as “downloaded under different
+  voices” only if the spans still overlap; a full re-chunk usually does not).
+- `backend` is not part of the key — model ids are globally unique. `instruct`
+  is not part of the key either (global request-time setting).
+- Empty voice is stored as `''`, never `null` (IndexedDB rejects null keys).
+- **No migration:** the store is fresh-policy. `audioCache._open()` deletes
+  the old v1 `tts-audio` store on upgrade; nothing reads old record shapes.
+- Cache writes are best-effort for playback but failures are surfaced through
+  `CACHE_ERROR` — “generated” must never silently mean “not persisted”.
+
+### Offline replay path
+
+1. Boot with no network: `/config` falls back to the SW runtime cache, then to
+   the `tts-ui.config` snapshot; `applyConfig` populates `#model`/`#voice`.
+2. Library replay picks a parameter set whose resume chunk is in the block
+   store (`variantPick.chooseVariant`) and applies it to the selectors, so the
+   visible selection equals the parameters actually being replayed.
+3. A miss produces exactly one of two messages from `cacheLookup.missMessage`:
+   `The chunk was not downloaded` or
+   `The chunk is downloaded under different voices:\n<model>-<voice>…`.
+4. `#failsafe` (player controls, above the transport row) lists every
+   model-voice the **current** chunk is cached under; choosing one switches the
+   GLOBAL model+voice (`api.selectModelVoice`) and retargets the session.
+
+## Endpoint contracts
 
 | Endpoint | Owner | In | Out |
 |---|---|---|---|
@@ -81,6 +144,7 @@ Two deployment modes:
 | `/api/speech/multipart` | UI proxy (deprecated) | same JSON | multipart per-chunk audio. **No client consumer — do not use.** |
 
 ## Notes / constraints
+
 - **The UI binds dual-stack `"::"`, not `0.0.0.0`.** `localhost` resolves to `::1`
   first on most hosts; a v4-only bind leaves every v6 client with a TCP connection
   that is reset mid-handshake (browser shows a "dead container" error page).
@@ -103,6 +167,16 @@ Two deployment modes:
   No client-side multipart response parser exists either — `/api/speech/multipart`
   has no consumer and should not be extended.
 - `shared/text_cleaner.py` is per-engine (Piper) — not used by the UI proxy.
+- **The SW `CACHE` name must be bumped whenever a precached module changes**
+  (`tts-ui-v16` today). Precache is the offline boot fallback; `precache.test.mjs`
+  asserts every local import is listed and `sw-cache.test.mjs` asserts the
+  version/`/config` split. A new module that is not precached boots online
+  only and fails offline.
+- **Text cleaning and trimming order matters.** `speak()` trims *after*
+  `cleanText()`: `cleanText` strips a leading/trailing emoji but leaves its
+  surrounding whitespace, so the stored entry text and the replay text would
+  otherwise differ by a boundary space — which shifts every chunk span and
+  makes span-keyed cache lookups miss.
 - Long-form content is chunked + streamed; a 100k-char cap applies.
 - Unified container: `unified/Containerfile` + `unified/pyproject.toml`.
 - Pod: one `pod/Containerfile.*` per backend plus `tts-ui/Containerfile`.

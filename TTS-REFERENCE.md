@@ -293,8 +293,14 @@ CMD ["python", "supertonic_openai_server.py"]
 - Each voice needs `.onnx` + `.onnx.json`.
 - **Text cleaner**: `shared/text_cleaner.py` — step-based `preprocess()` runs
   inside the engine containers only.
-- **Audio cache**: if TTS stops working, check Settings → Audio →
-  disable "Cache audio" (mobile browsers can fail silently).
+- **Audio cache**: there is no cache toggle in the UI. Synthesized chunks are
+  stored in the browser's IndexedDB (`tts-ui-audio`, blocks keyed by
+  `(library_id, start, len, model, voice)`) so already-generated text replays
+  offline. If playback or cache writes misbehave, the app raises a toast
+  (`Audio cache read/write failed (…)`) naming the DOM exception — a
+  `QuotaExceededError` needs space, a `SecurityError` means site storage is
+  blocked, and private browsing has no persistent IndexedDB at all. Deleting a
+  library entry removes its blocks; clearing site data removes everything.
 
 ---
 
