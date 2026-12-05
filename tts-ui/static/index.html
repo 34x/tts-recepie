@@ -72,16 +72,21 @@
         <div id="chunk-list"></div>
     </div>
     <footer class="bottombar controls-bar">
-        <div class="ctrl-zone ctrl-left">
-            <button id="download-btn" class="icon-btn nav-btn" title="Download MP3">⬇</button>
+        <div class="failsafe-row">
+            <select id="failsafe" title="Cached voices for this chunk" disabled></select>
         </div>
-        <div class="ctrl-zone ctrl-center">
-            <button id="prev-chunk" class="icon-btn nav-btn" title="Previous chunk">⏮</button>
-            <button id="play-pause" class="icon-btn play-btn" title="Play/Pause">▶️</button>
-            <button id="next-chunk" class="icon-btn nav-btn" title="Next chunk">⏭</button>
-        </div>
-        <div class="ctrl-zone ctrl-right">
-            <button id="speed-btn" class="icon-btn speed-btn" title="Playback speed">1×</button>
+        <div class="ctrl-row">
+            <div class="ctrl-zone ctrl-left">
+                <button id="download-btn" class="icon-btn nav-btn" title="Download MP3">⬇</button>
+            </div>
+            <div class="ctrl-zone ctrl-center">
+                <button id="prev-chunk" class="icon-btn nav-btn" title="Previous chunk">⏮</button>
+                <button id="play-pause" class="icon-btn play-btn" title="Play/Pause">▶️</button>
+                <button id="next-chunk" class="icon-btn nav-btn" title="Next chunk">⏭</button>
+            </div>
+            <div class="ctrl-zone ctrl-right">
+                <button id="speed-btn" class="icon-btn speed-btn" title="Playback speed">1×</button>
+            </div>
         </div>
     </footer>
 </div>

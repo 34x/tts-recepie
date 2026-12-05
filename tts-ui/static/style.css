@@ -198,6 +198,36 @@ body {
 .ctrl-center { justify-content: center; flex: 0 0 auto; }
 .ctrl-right { justify-content: flex-end; }
 
+/* The controls bar stacks the failsafe voice picker above the transport row.
+   The transport cluster keeps its three-zone layout inside .ctrl-row. */
+.controls-bar {
+    flex-direction: column;
+    gap: var(--sp-2);
+}
+
+.ctrl-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+}
+
+.failsafe-row {
+    width: 100%;
+}
+
+#failsafe {
+    width: 100%;
+    background: var(--c-surface-hover);
+    color: var(--c-text);
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-md);
+    padding: var(--sp-2) var(--sp-3);
+    font-size: var(--fs-md);
+}
+
+#failsafe:disabled { opacity: 0.55; }
+
 @media (min-width: 600px) {
     .controls-bar { max-width: 420px; margin: 0 auto; }
 }

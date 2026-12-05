@@ -9,12 +9,13 @@
 // chunk, then mark unavailable (skipped) — never fake silence, never abort
 // the whole stream (unlike the multipart path).
 
-import { chunkText } from './chunker.js';
+import { chunkTextSpans } from './chunker.js';
 import { getChunkSizes } from './api.js';
 import { dispatch, getState, downloadedCount } from './state.js';
 import { beginChunked, sendPart, rearmChunked, completeChunked } from './playback.js';
 import { computePin } from './settingsPin.js';
-import { recordId, save as cacheSave, get as cacheGet } from './audioCache.js';
+import { getBlock, blocksForEntry, save as cacheSave } from './audioCache.js';
+import { missMessage } from './cacheLookup.js';
 import { library } from './library.js';
 import { decideReconnect } from './reconnect.js';
 
@@ -70,7 +71,7 @@ export function resolveChunkSizes(chunk, fallback) {
 // current pump (network-level cancel — no orphaned downloads) and starts a new
 // pump at the selected index, running forward to the end. Already-downloaded
 // chunks are skipped, so seek-back costs no traffic.
-let _session = null;   // { text, voice, model, instruct, backend, chunks, pin }
+let _session = null;   // { text, voice, model, instruct, backend, spans, pin, libraryId }
 let _pumpCtrl = null;  // AbortController for the current pump's in-flight fetches
 let _pumpGen = 0;      // generation — stale pumps observe this and exit
 let _pumpStart = -1;   // first index the LIVE pump is filling from (-1 = none)
@@ -89,7 +90,7 @@ function _reportCacheFailure(op, err) {
     // (storage blocked), VersionError (DB at a higher version), NotFoundError
     // (store missing) and QuotaExceededError (write only) need different fixes
     // and must never be flattened into one generic sentence.
-    const OP_LABEL = { key: 'key derivation', read: 'read', write: 'write' };
+    const OP_LABEL = { read: 'read', write: 'write' };
     const opLabel = OP_LABEL[op] || op;
     console.error(`[audioCache] ${opLabel} failed:`, err);
     const name = err?.name || 'Error';
@@ -129,8 +130,8 @@ function _abortPump() {
  */
 export function seekChunked(idx) {
     if (!_session) return;
-    const chunks = _session.chunks;
-    const target = Math.max(0, Math.min(chunks.length - 1, Math.trunc(idx) || 0));
+    const spans = _session.spans;
+    const target = Math.max(0, Math.min(spans.length - 1, Math.trunc(idx) || 0));
     dispatch({ type: 'SEEK_AT', idx: target });
     rearmChunked(target);   // move audio cursor (instant if cached)
     _abortPump();
@@ -138,7 +139,7 @@ export function seekChunked(idx) {
     // isLast: the last *chunk index in the whole text* — sendPart uses it to
     // close the session, so a partial pump (target → end) still finishes when
     // the text's final chunk lands.
-    _pump(target, gen, chunks.length - 1);
+    _pump(target, gen, spans.length - 1);
 }
 
 export function startChunked(opts) {
@@ -152,8 +153,8 @@ export function startChunked(opts) {
     // the sizes that generated the cached audio). Otherwise they come from
     // /config, falling back to the chunker.js defaults.
     const sizes = resolveChunkSizes(opts.chunk, getChunkSizes({ target: 200, hard: 1000 }));
-    const chunks = chunkText(text, sizes.target, sizes.hard);
-    if (!chunks.length) {
+    const spans = chunkTextSpans(text, sizes.target, sizes.hard);
+    if (!spans.length) {
         dispatch({ type: 'STREAM_ERROR', msg: 'Nothing to synthesize.' });
         return;
     }
@@ -166,11 +167,11 @@ export function startChunked(opts) {
     beginChunked(resume, pin); // dispatches START_STREAM + resets
 
     // Total up front so render/seek show the full timeline immediately
-    dispatch({ type: 'METADATA', chunks, charCounts: null }); // chunk list rows + statuses
-    dispatch({ type: 'SET_TOTAL', count: chunks.length });
+    dispatch({ type: 'METADATA', chunks: spans.map(s => s.text), charCounts: null }); // chunk list rows + statuses
+    dispatch({ type: 'SET_TOTAL', count: spans.length });
 
-    _session = { text, voice, model, instruct, backend, chunks, pin,
-                 entryId: library.idFor(text) };
+    _session = { text, voice, model, instruct, backend, spans, pin,
+                 libraryId: library.idFor(text) };
     _cacheReported = { read: false, write: false };  // fresh latch per session
     _networkMode = 'unknown';
     _networkChecked = false;
@@ -186,7 +187,7 @@ export function startChunked(opts) {
     _hydratePrefix(_session, resume);
     _abortPump();                    // cancel any previous session's pump
     const gen = _pumpGen;            // capture this session's generation
-    _pump(resume, gen, chunks.length - 1);
+    _pump(resume, gen, spans.length - 1);
 }
 
 /**
@@ -195,14 +196,12 @@ export function startChunked(opts) {
  * about visibility, the resume point still decides where playback starts.
  */
 async function _hydratePrefix(session, resume) {
-    const { chunks, voice, model, instruct, backend, pin } = session;
-    for (let i = 0; i < resume && i < chunks.length; i++) {
+    const { spans, voice, model, pin, libraryId } = session;
+    for (let i = 0; i < resume && i < spans.length; i++) {
         if (_session !== session) return;   // superseded by a new session
         let rec = null;
         try {
-            rec = await cacheGet(recordId({
-                input: chunks[i], voice, model, instruct, backend,
-            }));
+            rec = await getBlock(libraryId, spans[i].start, spans[i].len, model, voice);
         } catch (e) {
             _reportCacheFailure('read', e);
             return;
@@ -227,47 +226,43 @@ async function _hydratePrefix(session, resume) {
  * by _abortPump().
  */
 function _pump(start, gen, last) {
-    const { chunks, voice, model, instruct, backend, pin } = _session;
+    const { spans, voice, model, instruct, backend, pin, libraryId } = _session;
     const ctrl = new AbortController();
     _pumpCtrl = ctrl;
     _pumpStart = start;
     const stale = () => gen !== _pumpGen;
 
     const fetchChunk = async (idx) => {
-        // Single source of truth: this exact object is both hashed into the
-        // cache key and serialized as the request body. Never build either one
-        // from a separate field list — that is how a key silently stops
-        // describing its request.
-        const fetchBody = { input: chunks[idx], voice, model, instruct, backend };
+        const span = spans[idx];
+        // Single source of truth: this exact object is serialized as the
+        // request body. The cache key is the block's compound key
+        // (library_id, start, len, model, voice) — start/len come from the
+        // span, so key identity is span identity by construction.
+        const fetchBody = { input: span.text, voice, model, instruct, backend };
 
-        // Key derivation and storage read are separate operations with
-        // separate failure modes; guarding them together would make a
-        // key-derivation bug report as an IndexedDB bug. Each is guarded at
-        // its own call site. Both degrade to plain fetch: a cache failure
-        // must never disturb live playback.
-        let key = null;
-        try {
-            key = recordId(fetchBody);
-        } catch (e) {
-            _reportCacheFailure('key', e);
-        }
-
+        // Exact-hit lookup: same span + selected model/voice. A cache failure
+        // degrades to a fetch (and is reported once), never a silent miss.
         let rec = null;
-        if (key) {
-            try {
-                rec = await cacheGet(key);
-            } catch (e) {
-                _reportCacheFailure('read', e);
-            }
+        try {
+            rec = await getBlock(libraryId, span.start, span.len, model, voice);
+        } catch (e) {
+            _reportCacheFailure('read', e);
         }
         if (rec?.audio) {
             console.log(`[audioCache] HIT chunk=${idx}`);
             return rec.audio;   // Blob — bypasses CHUNK_FETCHING spinner phase
         }
 
-        // Cache-only mode: do not attempt the network for a miss. The chunk is
-        // genuinely unavailable; mark it errored once (no per-chunk toast).
+        // Cache-only mode: do not attempt the network for a miss. Report the
+        // precise reason this chunk cannot be played (R3) and mark it errored.
         if (skipNetwork(_networkMode)) {
+            let msg = null;
+            try {
+                msg = missMessage(await blocksForEntry(libraryId), span.start, span.len);
+            } catch (e) {
+                _reportCacheFailure('read', e);
+            }
+            if (msg != null) dispatch({ type: 'NOTIFY', msg });
             dispatch({ type: 'CHUNK_UNAVAILABLE', idx });
             return null;
         }
@@ -286,18 +281,21 @@ function _pump(start, gen, last) {
                     const blob = await resp.blob();
                     // Persist for future offline replay. Fire-and-forget: a
                     // cache write failure must not disturb the live session.
-                    if (key) {
-                        cacheSave({ id: key, entryId: _session.entryId, audio: blob,
-                                    savedAt: Date.now() })
-                            .catch(e => {
-                                // Playback proceeds either way, but the user
-                                // must know the chunk will NOT be replayable
-                                // offline — otherwise "generated" silently
-                                // means "not persisted".
-                                console.warn('[audioCache] save failed:', e);
-                                _reportCacheFailure('write', e);
-                            });
-                    }
+                    cacheSave({
+                        library_id: libraryId,
+                        start: span.start,
+                        len: span.len,
+                        model,
+                        voice,
+                        audio: blob,
+                    }).catch(e => {
+                        // Playback proceeds either way, but the user
+                        // must know the chunk will NOT be replayable
+                        // offline — otherwise "generated" silently
+                        // means "not persisted".
+                        console.warn('[audioCache] save failed:', e);
+                        _reportCacheFailure('write', e);
+                    });
                     return blob;
                 }
                 const code = resp.status;
@@ -353,7 +351,7 @@ function _pump(start, gen, last) {
         const inflight = new Map(); // idx -> Promise<blob|null>
 
         const launch = (i) => {
-            if (i < start || i > last || i >= chunks.length) return;
+            if (i < start || i > last || i >= spans.length) return;
             if (inflight.has(i)) return;
             if (getState().chunks[i]?.audio) return; // already downloaded — skip, no traffic
             inflight.set(i, fetchChunk(i));
@@ -388,7 +386,7 @@ function _pump(start, gen, last) {
         // final chunk completes the session; a stale pump exited above.
         // Idempotent: if the last chunk was already cached (and thus never fed
         // through sendPart), this is what closes the session.
-        if (stale() || last !== chunks.length - 1) return;
+        if (stale() || last !== spans.length - 1) return;
         const s = getState();
         if (!downloadedCount(s) && !s.finished) {
             // Nothing ever arrived (all failed / nothing queued)
@@ -403,6 +401,35 @@ export function endChunked() {
     _abortPump();
     _pumpStart = -1;
     _session = null;
+}
+
+/**
+ * Session accessor for the failsafe selector: the active library id and the
+ * chunk spans (start/len into the entry text). Null when not playing.
+ */
+export function currentSession() {
+    if (!_session) return null;
+    return { libraryId: _session.libraryId, spans: _session.spans };
+}
+
+/**
+ * Switch the live session to a cached (model, voice) set — the failsafe path.
+ * Backend follows from the model (model ids are globally unique). `instruct`
+ * is deliberately NOT switched: it is a global request-time setting, not part
+ * of a block's identity. Re-targets the pump from the current chunk so cached
+ * blocks for this set play and the rest are reported via R3.
+ */
+export function retargetSession(model, voice) {
+    if (!_session) return false;
+    _session.model = model;
+    _session.voice = voice;
+    _session.backend = model;
+    _session.pin = computePin({
+        backend: model, model, voice, instruct: _session.instruct,
+    });
+    const idx = getState().playIdx;
+    if (idx >= 0) seekChunked(idx);
+    return true;
 }
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }

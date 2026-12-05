@@ -104,10 +104,61 @@ export function fetchConfig(onPopulated) {
         });
 }
 
-function applyConfig(cfg, onPopulated) {
+// Last applied /config (network or snapshot). Kept so later calls (the
+// failsafe model/voice switch, replay) can rebuild the voice list without a
+// refetch — everything must work with zero network.
+let _cfg = null;
+
+function backendsList() {
+    return (_cfg && _cfg.backends) || [];
+}
+
+function backendForLabel(label) {
+    const backends = backendsList();
+    return backends.find(b => b.label === label) || backends[0];
+}
+
+function rebuildVoices(label) {
+    const cfg = _cfg || {};
+    const sel = backendForLabel(label);
+    const voiceSel = document.getElementById('voice');
+    voiceSel.replaceChildren();
+    const def = document.createElement('option');
+    def.value = '';
+    def.textContent = 'Auto-detect';
+    voiceSel.appendChild(def);
+    const voices = (sel && sel.voices) || cfg.voices?.[label] || cfg.voices || [];
+    for (const v of voices) {
+        const o = document.createElement('option');
+        o.value = o.textContent = v;
+        voiceSel.appendChild(o);
+    }
+}
+
+function updateInstruct() {
+    const sel = backendForLabel(document.getElementById('model').value);
+    const show = !!(sel && sel.instructions);
+    document.getElementById('instruct').style.display = show ? 'block' : 'none';
+    document.getElementById('instruct-label').style.display = show ? 'block' : 'none';
+}
+
+function updateBackendInfo() {
+    const sel = backendForLabel(document.getElementById('model').value);
+    if (!sel) { document.getElementById('backend-info').textContent = ''; return; }
+    const gpuTag = sel.gpu ? ' · GPU' : ' · CPU';
+    document.getElementById('backend-info').textContent = `${sel.url}${gpuTag}`;
+}
+
+function updateModelDerived() {
+    updateInstruct();
+    rebuildVoices(document.getElementById('model').value);
+    updateBackendInfo();
+}
+
+export function applyConfig(cfg, onPopulated) {
+        _cfg = cfg;
         const backends = cfg.backends || [];
         const modelsByBackend = cfg.models || {};
-        const voicesByBackend = cfg.voices || {};
 
         // Capture server-side chunking sizes for chunkedPlayback.
         if (cfg.chunk && Number.isFinite(cfg.chunk.target)) configChunk.target = cfg.chunk.target;
@@ -136,54 +187,45 @@ function applyConfig(cfg, onPopulated) {
             }
         });
 
-        // Update voices + instruct visibility on model change
-        function updateInstruct() {
-            const label = modelSel.value;
-            const sel = backends.find(b => b.label === label) || backends[0];
-            const show = !!(sel && sel.instructions);
-            document.getElementById('instruct').style.display = show ? 'block' : 'none';
-            document.getElementById('instruct-label').style.display = show ? 'block' : 'none';
+        // (Re)wire listeners once — applyConfig runs once per boot, but guard
+        // against stacking handlers if it were ever re-applied.
+        if (!modelSel.dataset.wired) {
+            modelSel.dataset.wired = '1';
+            modelSel.addEventListener('change', () => { updateModelDerived(); saveSelection(); });
+            document.getElementById('voice').addEventListener('change', saveSelection);
         }
-
-        function updateVoices() {
-            const label = modelSel.value;
-            const sel = backends.find(b => b.label === label) || backends[0];
-            const voiceSel = document.getElementById('voice');
-            voiceSel.replaceChildren();
-            const def = document.createElement('option');
-            def.value = '';
-            def.textContent = 'Auto-detect';
-            voiceSel.appendChild(def);
-            (sel && sel.voices || voicesByBackend[label] || cfg.voices || []).forEach(v => {
-                const o = document.createElement('option');
-                o.value = o.textContent = v;
-                voiceSel.appendChild(o);
-            });
-        }
-
-        function updateBackendInfo() {
-            const label = modelSel.value;
-            const sel = backends.find(b => b.label === label) || backends[0];
-            if (!sel) { document.getElementById('backend-info').textContent = ''; return; }
-            const gpuTag = sel.gpu ? ' · GPU' : ' · CPU';
-            document.getElementById('backend-info').textContent = `${sel.url}${gpuTag}`;
-        }
-
-        modelSel.addEventListener('change', () => { updateInstruct(); updateVoices(); updateBackendInfo(); saveSelection(); });
-        updateInstruct();
-        updateVoices();
-        updateBackendInfo();
 
         // Restore order matters: set the model, rebuild its voice list, then
         // select the saved voice (which only exists in that backend's list).
         const saved = loadSavedSelection();
         restoreModel(saved);
-        updateInstruct();
-        updateVoices();
+        updateModelDerived();
         restoreVoice(saved);
-        updateBackendInfo();
-
-        document.getElementById('voice').addEventListener('change', saveSelection);
 
         if (onPopulated) onPopulated(backends);
+}
+
+/**
+ * Set the model (and its backend) + voice in the selectors, rebuilding the
+ * voice list for the new backend, and persist the selection. The model id is
+ * globally unique, so the backend label follows from it. `instruct` is NOT
+ * touched — it is a global request-time setting, not part of a block's
+ * identity. Returns false when the model isn't present in the current /config
+ * (e.g. a stale offline snapshot).
+ */
+export function selectModelVoice(model, voice) {
+    const modelSel = document.getElementById('model');
+    let chosen = null;
+    for (const o of modelSel.options) {
+        if ((o.dataset.model || '') === (model || '')) { chosen = o; break; }
+    }
+    if (!chosen) return false;
+    modelSel.selectedIndex = chosen.index;
+    updateModelDerived();   // rebuild voices + instruct visibility + backend info
+    const voiceSel = document.getElementById('voice');
+    if ([...voiceSel.options].some(o => o.value === (voice || ''))) {
+        voiceSel.value = voice || '';
+    }
+    saveSelection();
+    return true;
 }

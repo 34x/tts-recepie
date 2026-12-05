@@ -3,11 +3,12 @@ import { getState, dispatch, subscribe, __actions, ICONS } from './state.js';
 import { SVG_ICONS } from './icons.js';
 import * as render from './render.js';
 import * as playback from './playback.js';
-import { fetchConfig, getChunkSizes } from './api.js';
-import { startChunked, seekChunked, endChunked, pumpCovers } from './chunkedPlayback.js';
+import { fetchConfig, getChunkSizes, selectModelVoice } from './api.js';
+import { startChunked, seekChunked, endChunked, pumpCovers, retargetSession, currentSession } from './chunkedPlayback.js';
 import { library } from './library.js';
-import { removeByEntry, get as cacheGet } from './audioCache.js';
+import { removeByLibrary, blocksForEntry, getBlock } from './audioCache.js';
 import { chunkSizesFrom, chooseVariant } from './variantPick.js';
+import { failsafeOptions, modelVoiceLabel } from './cacheLookup.js';
 import { cleanText } from './textNormalizer.js';
 import * as theme from './theme.js';
 import { createSettingsStore } from './settings.js';
@@ -189,17 +190,7 @@ function buildPayload() {
 /** Best-effort: reflect the parameters being replayed in the settings panel. */
 function applyVariantToSelectors(v) {
     if (!v) return;
-    const modelSel = document.getElementById('model');
-    for (const o of modelSel.options) {
-        if (o.value === (v.backend || '') && (o.dataset.model || '') === (v.model || '')) {
-            modelSel.selectedIndex = o.index;
-            break;
-        }
-    }
-    const voiceSel = document.getElementById('voice');
-    if ([...voiceSel.options].some(o => o.value === (v.voice || ''))) voiceSel.value = v.voice || '';
-    const instr = document.getElementById('instruct');
-    if (instr) instr.value = v.instruct || '';
+    selectModelVoice(v.model, v.voice);
 }
 
 /**
@@ -212,7 +203,7 @@ async function pickParams(entry) {
     return chooseVariant(entry, {
         backend: ui.backend, model: ui.model, voice: ui.voice, instruct: ui.instruct,
     }, {
-        cacheGet,
+        getBlock,
         defaults: getChunkSizes({ target: 200, hard: 1000 }),
     });
 }
@@ -301,7 +292,7 @@ document.getElementById('library-list').addEventListener('click', async (e) => {
         if (entry) {
             // A failed eviction leaves unreachable records on disk. Not fatal,
             // but the user should not be told the data is gone when it is not.
-            removeByEntry(entry.id).catch(e => {
+            removeByLibrary(entry.id).catch(e => {
                 console.warn('audioCache: eviction failed', e);
                 dispatch({ type: 'CACHE_ERROR',
                     msg: 'Audio cache: could not remove cached audio for this entry.' });
@@ -369,6 +360,60 @@ document.getElementById('speed-btn').addEventListener('click', () => {
     speedIdx = (speedIdx + 1) % SPEEDS.length;
     player.playbackRate = SPEEDS[speedIdx];
     document.getElementById('speed-btn').textContent = `${SPEEDS[speedIdx]}×`;
+});
+
+// ── Failsafe selector (per-current-chunk voice switch) ───────────────────
+// Lists every model-voice the current chunk is cached under (from the audio
+// block store, not the library). Choosing one switches the GLOBAL model+voice
+// to that set and re-targets the session so cached chunks for it play.
+const failsafeSel = document.getElementById('failsafe');
+
+async function refreshFailsafe() {
+    const s = getState();
+    if (s.mode !== 'play' || s.playIdx < 0) {
+        failsafeSel.replaceChildren();
+        failsafeSel.disabled = true;
+        return;
+    }
+    const idx = s.playIdx;
+    const session = currentSession();
+    const span = session?.spans?.[idx];
+    if (!session || !span) {
+        failsafeSel.replaceChildren();
+        failsafeSel.disabled = true;
+        return;
+    }
+    let blocks;
+    try {
+        blocks = await blocksForEntry(session.libraryId);
+    } catch (e) {
+        failsafeSel.replaceChildren();
+        failsafeSel.disabled = true;
+        return;
+    }
+    if (getState().playIdx !== idx || getState().mode !== 'play') return; // stale
+
+    const options = failsafeOptions(blocks, span.start, span.len);
+    failsafeSel.replaceChildren();
+    for (const o of options) {
+        const opt = document.createElement('option');
+        opt.value = JSON.stringify(o);
+        opt.textContent = modelVoiceLabel(o);
+        failsafeSel.appendChild(opt);
+    }
+    failsafeSel.disabled = options.length === 0;
+}
+
+failsafeSel.addEventListener('change', () => {
+    let target = null;
+    try { target = JSON.parse(failsafeSel.value); } catch { return; }
+    if (!target || typeof target.model !== 'string') return;
+    selectModelVoice(target.model, target.voice || '');
+    retargetSession(target.model, target.voice || '');
+});
+
+subscribe((state, prev) => {
+    if (state.playIdx !== prev.playIdx || state.mode !== prev.mode) refreshFailsafe();
 });
 
 // ── Download MP3 ────────────────────────────────────────────────────────────

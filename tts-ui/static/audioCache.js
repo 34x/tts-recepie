@@ -1,23 +1,35 @@
-// ── audioCache.js — persistent per-chunk audio cache (IndexedDB) ────────────
+// ── audioCache.js — per-chunk audio block store (IndexedDB) ────────────────
 // Stores finished TTS chunk blobs so playback replays from disk instead of
-// re-fetching. One record per successful chunk request; key is a hash of the
-// request parameters so cache validity == request equality (same input/params
-// always map to the same key; a change in any field simply produces a miss).
-// Each record also carries `entryId` (the library entry's djb2 id, passed in
-// from chunkedPlayback.js) so deleting a library entry can evict all its
-// chunks in one index query.
+// re-fetching. A block is one chunk's audio for one parameter set. Its whole
+// identity is the compound key:
+//
+//   (library_id, start, len, model, voice)
+//
+//   library_id  the library entry id (see library.js — 64-bit FNV-1a of the
+//               normalized full text). The join key into the entry's `text`,
+//               which is the ONE copy of the text; a chunk's text is derived
+//               by slicing it, never stored here.
+//   start, len  the chunk's span into library.text (UTF-16 code units).
+//   model       'piper' | 'supertonic-3' | ... (globally unique ids).
+//   voice       '' = Auto-detect. '' is used for "no value", never null/undefined,
+//               because IndexedDB rejects null/undefined keys.
+//   audio       BLOB — the synthesized audio.
+//
+// There is no migration from the old `tts-audio` (v1) store: it is dropped, not
+// migrated (see offline-fix.md — clients are reinstalled fresh). Any code that
+// read or wrote the old record shape is gone.
 //
 // Non-browser safe for *import*: the module loads in a test/Node environment
 // without throwing, because every entry point is guarded on `indexedDB`.
 // Calls made where IndexedDB is absent REJECT rather than resolving to a
 // neutral value — a silent null/0 would be indistinguishable from "no cached
-// audio" and would hide a broken cache from the UI. Callers may catch and
-// degrade to their non-cache path, but they must report the degradation.
+// audio" and would hide a broken cache from the UI.
 
 const DB_NAME = 'tts-ui-audio';
-const DB_VERSION = 1;
-const STORE = 'tts-audio';
-const ENTRY_INDEX = 'byEntryId';
+const DB_VERSION = 2;
+const STORE = 'audio_block';
+const LIBRARY_INDEX = 'byLibrary';
+const KEY_PATH = ['library_id', 'start', 'len', 'model', 'voice'];
 
 let _dbp = null;   // memoized open-promise (single connection per page)
 
@@ -44,9 +56,13 @@ function _open() {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = () => {
             const db = req.result;
+            // The old v1 store is dropped, not migrated.
+            if (db.objectStoreNames.contains('tts-audio')) {
+                db.deleteObjectStore('tts-audio');
+            }
             if (!db.objectStoreNames.contains(STORE)) {
-                const os = db.createObjectStore(STORE, { keyPath: 'id' });
-                os.createIndex(ENTRY_INDEX, 'entryId', { unique: false });
+                const os = db.createObjectStore(STORE, { keyPath: KEY_PATH });
+                os.createIndex(LIBRARY_INDEX, 'library_id', { unique: false });
             }
         };
         req.onsuccess = () => resolve(req.result);
@@ -75,73 +91,88 @@ function _tx(db, mode, fn) {
     });
 }
 
+/**
+ * Run a cursor over `req` (an IDBRequest from openCursor), collecting each
+ * cursor's `.value` into an array until the cursor is exhausted. Resolves
+ * with the array when the transaction commits, rejects on tx error/abort.
+ */
+function _collect(req, tx) {
+    return new Promise((resolve, reject) => {
+        const out = [];
+        req.onsuccess = (e) => {
+            const cur = e.target.result;
+            if (cur) { out.push(cur.value); cur.continue(); }
+        };
+        tx.oncomplete = () => resolve(out);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('audioCache: transaction aborted'));
+    });
+}
+
 // ── Public API ──────────────────────────────────────────────────────────────
 
-/**
- * FNV-1a over two independent 64-bit lanes (hex, 16 chars each).
- *
- * This is the ONLY key derivation. crypto.subtle is deliberately not used: it
- * exists only in secure contexts (https / localhost) and is undefined on plain
- * http:// origins, which is how this app is actually served (0.0.0.0, LAN/VPN
- * IPs). A context-dependent algorithm would produce different keys for the
- * same request on different origins — the same audio cached on a desktop would
- * be unreachable from a phone. Cache keys need determinism, not cryptographic
- * strength; a collision only misplays audio for the one who caused it.
- */
-export function hashKey(data) {
-    let a = 0x811c9dc5n, b = 0xdeadbeefn;
-    // Iterate CODE POINTS, not UTF-16 units: `for...of` over a string yields
-    // one entry per code point, so astral characters hash as one value instead
-    // of two surrogate halves. Never index the string directly — data[i] is a
-    // character, and BigInt(character) throws.
-    for (const ch of data) {
-        const c = BigInt(ch.codePointAt(0));
-        a = BigInt.asUintN(64, (a ^ c) * 0x100000001b3n);
-        b = BigInt.asUintN(64, (b ^ c) * 0x1ff1ab0e7c701n);
-    }
-    return 'fnv-' + a.toString(16).padStart(16, '0') +
-                    b.toString(16).padStart(16, '0');
+/** Insert or overwrite a block. Resolves after commit. */
+export function save(block) {
+    return _open().then(db => _tx(db, 'readwrite', os => os.put(block)));
 }
 
-/**
- * Cache key for one /api/audio/speech request.
- *
- * `fetchBody` is THE request body object — the same object that is passed to
- * fetch(). The key is a hash of its serialization, so key identity is request
- * identity by construction: there is no second field list to keep in sync.
- * Callers must not build a key from anything other than the body they send.
- *
- * Synchronous and environment-independent by design: same body, same key, on
- * every device and every origin.
- */
-export function recordId(fetchBody) {
-    return hashKey(JSON.stringify(fetchBody));
-}
-
-/** Insert or overwrite a record. Resolves after commit. */
-export function save(record) {
-    return _open().then(db => _tx(db, 'readwrite', os => os.put(record)));
-}
-
-/** Fetch one record by its key, or null when genuinely absent. */
-export function get(id) {
+/** Fetch one block by its exact compound key, or null when genuinely absent. */
+export function getBlock(library_id, start, len, model, voice) {
     if (!hasIDB()) return _unavailable();
-    return _open().then(db => _tx(db, 'readonly', os => os.get(id)))
+    return _open()
+        .then(db => _tx(db, 'readonly', os => os.get([library_id, start, len, model, voice])))
         .then(r => r ?? null);
 }
 
-/** Delete every record tagged with this library entry id. */
-export function removeByEntry(entryId) {
+/**
+ * All blocks for one exact chunk span — the `(library_id, start, len)` prefix
+ * of the primary key, any model/voice. This is the "all voices for this chunk"
+ * query. Ordered by the primary key (model, then voice).
+ */
+export function blocksForSpan(library_id, start, len) {
+    if (!hasIDB()) return _unavailable();
+    return _open().then(db => {
+        const tx = db.transaction(STORE, 'readonly');
+        const os = tx.objectStore(STORE);
+        // [library_id, start, len] .. [library_id, start, len, []] — the empty
+        // array upper bound sorts after every string, so it captures every
+        // (model, voice) tail for this prefix.
+        const range = IDBKeyRange.bound(
+            [library_id, start, len],
+            [library_id, start, len, []],
+            false, false);
+        return _collect(os.openCursor(range), tx);
+    });
+}
+
+/**
+ * Every block for one library entry, ordered by the primary key (start, len,
+ * model, voice). Used for status scans and for the interval/covering queries
+ * that handle a chunk-size change (IndexedDB has no interval query; this is a
+ * cheap per-entry scan).
+ */
+export function blocksForEntry(library_id) {
+    if (!hasIDB()) return _unavailable();
+    return _open().then(db => {
+        const tx = db.transaction(STORE, 'readonly');
+        const idx = tx.objectStore(STORE).index(LIBRARY_INDEX);
+        return _collect(idx.openCursor(IDBKeyRange.only(library_id)), tx);
+    });
+}
+
+/** Delete every block tagged with this library entry id; resolves the count. */
+export function removeByLibrary(library_id) {
     if (!hasIDB()) return _unavailable();
     return _open().then(db => new Promise((resolve, reject) => {
         const tx = db.transaction(STORE, 'readwrite');
-        const idx = tx.objectStore(STORE).index(ENTRY_INDEX);
-        const dels = [];
-        idx.openCursor(IDBKeyRange.only(entryId)).onsuccess = (e) => {
+        const idx = tx.objectStore(STORE).index(LIBRARY_INDEX);
+        const req = idx.openCursor(IDBKeyRange.only(library_id));
+        let n = 0;
+        req.onsuccess = (e) => {
             const cur = e.target.result;
-            if (cur) { dels.push(cur.delete()); cur.continue(); }
+            if (cur) { n++; cur.delete(); cur.continue(); }
         };
-        tx.oncomplete = () => resolve(dels.length);
+        tx.oncomplete = () => resolve(n);
         tx.onerror = () => reject(tx.error);
         tx.onabort = () => reject(tx.error || new Error('audioCache: transaction aborted'));
     }));
@@ -153,7 +184,7 @@ export function clear() {
     return _open().then(db => _tx(db, 'readwrite', os => os.clear()));
 }
 
-/** Number of records currently stored (diagnostic). */
+/** Number of blocks currently stored (diagnostic). */
 export function count() {
     if (!hasIDB()) return _unavailable();
     return _open().then(db => _tx(db, 'readonly', os => os.count()));

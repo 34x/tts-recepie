@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { chunkText } from './chunker.js';
+import { chunkText, chunkTextSpans } from './chunker.js';
 
 const fixtures = JSON.parse(readFileSync(new URL('./chunker_fixtures.json', import.meta.url)));
 
@@ -75,4 +75,26 @@ test('custom target controls grouping size', () => {
     const s = "aaaa bbbb cccc dddd. eeee ffff gggg hhhh. iiii jjjj kkkk llll.";
     const got = chunkText(s, 25, 1000);
     for (const c of got) assert.ok(c.length <= 60); // sentences stay whole
+});
+
+test('chunkTextSpans points each chunk at its exact offset into the text', () => {
+    const s = "One. Two. Three four five six.";
+    const spans = chunkTextSpans(s, 20, 1000);
+    assert.ok(spans.length > 0);
+    for (const span of spans) {
+        assert.equal(s.slice(span.start, span.start + span.len), span.text);
+    }
+    // Spans are contiguous and ordered.
+    for (let i = 1; i < spans.length; i++) {
+        assert.equal(spans[i].start, spans[i - 1].start + spans[i - 1].len);
+    }
+});
+
+test('chunkTextSpans offsets survive a dropped whitespace preamble', () => {
+    const s = "  \n\n# A\n\nbody one. body two.\n\n## B\n\nmore.\n";
+    const spans = chunkTextSpans(s, 200, 1000);
+    for (const span of spans) {
+        assert.equal(s.slice(span.start, span.start + span.len), span.text);
+    }
+    assert.equal(spans[0].start, s.indexOf('# A')); // preamble dropped, not counted
 });

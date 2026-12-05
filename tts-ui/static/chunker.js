@@ -129,3 +129,24 @@ export function chunkText(text, target = 200, hard = 1000) {
     for (const sec of sections) chunks.push(...sentenceChunks(sentenceSlices(sec), target, hard));
     return chunks;
 }
+
+/**
+ * Same chunking as chunkText, but each chunk carries its exact span into the
+ * original text. Offsets are recovered with a forward indexOf walk over the
+ * chunk texts — exact (never re-derived from trimmed text), and correct even
+ * when markdown sectioning drops a whitespace-only preamble before the first
+ * header. Concatenating the returned texts reproduces the non-dropped portion
+ * of `text` in order, so each chunk is found at (or after) the previous end.
+ */
+export function chunkTextSpans(text, target = 200, hard = 1000) {
+    const chunks = chunkText(text, target, hard);
+    const spans = [];
+    let pos = 0;
+    for (const c of chunks) {
+        const start = text.indexOf(c, pos);
+        const at = start === -1 ? pos : start;
+        spans.push({ text: c, start: at, len: c.length });
+        pos = at + c.length;
+    }
+    return spans;
+}

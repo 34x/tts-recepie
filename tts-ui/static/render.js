@@ -151,8 +151,9 @@ export function renderLibrary(entries, currentText = '') {
 
         const meta = document.createElement('span');
         meta.className = 'library-row-meta';
-        const kb = (entry.chars / 1024).toFixed(1);
-        meta.textContent = `${entry.chars}c · ${kb}KB · ${formatAge(entry.lastUsedAt)}`;
+        const units = entry.text.length;
+        const kb = (units / 1024).toFixed(1);
+        meta.textContent = `${units}c · ${kb}KB · ${formatAge(entry.lastUsedAt)}`;
 
         body.appendChild(preview);
         body.appendChild(meta);

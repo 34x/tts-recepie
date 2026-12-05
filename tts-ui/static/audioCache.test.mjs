@@ -1,208 +1,245 @@
-// audioCache.test.mjs — IndexedDB audio cache invariants.
+// audioCache.test.mjs — audio block store (IndexedDB) invariants.
 //
 // The real module gates every call on `typeof indexedDB !== 'undefined'`,
-// which is false in Node, so calls resolve to their null/0 fallbacks instead
-// of throwing. That contract (importing without a browser must not throw,
-// and calls must resolve sanely) is what's asserted here. Browser-side
-// storage behaviour (save/get round-trip, cursor deletion) is exercised only
-// via the mock in-memory shim below.
+// which is false in Node, so calls REJECT rather than resolving to a neutral
+// null/0 (a silent null would be indistinguishable from "no cached audio" and
+// would hide a broken cache). That contract is asserted here. Browser-side
+// storage behaviour (compound-key save/get, prefix + index cursor queries,
+// delete-by-library) is exercised via the in-memory shim below.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-// Node lacks IDBKeyRange; provide a minimal stand-in for audioCache.js's
-// `IDBKeyRange.only(entryId)` call in removeByEntry.
+// Node lacks IDBKeyRange; provide a minimal stand-in matching what the real
+// one exposes (bound/only) and the shape audioCache.js passes to openCursor.
 if (typeof globalThis.IDBKeyRange !== 'object') {
-    globalThis.IDBKeyRange = { only: (v) => ({ _eq: v }) };
+    globalThis.IDBKeyRange = {
+        bound: (lower, upper, lowerOpen, upperOpen) =>
+            ({ lower, upper, lowerOpen: !!lowerOpen, upperOpen: !!upperOpen }),
+        only: (v) => ({ lower: v, upper: v, lowerOpen: false, upperOpen: false }),
+    };
 }
 
 // ── In-memory IDB shim (only the surface audioCache.js uses) ────────────────
+function keyCmp(a, b) {
+    if (Array.isArray(a) && Array.isArray(b)) {
+        const n = Math.min(a.length, b.length);
+        for (let i = 0; i < n; i++) {
+            const c = keyCmp(a[i], b[i]);
+            if (c !== 0) return c;
+        }
+        return a.length - b.length;
+    }
+    if (Array.isArray(a)) return 1;   // arrays sort after strings/numbers
+    if (Array.isArray(b)) return -1;
+    const ta = typeof a, tb = typeof b;
+    if (ta === 'number' && tb === 'number') return a - b;
+    if (ta === 'number') return -1;   // numbers sort before strings
+    if (tb === 'number') return 1;
+    return String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
+}
+
+function inRange(key, range) {
+    if (!range) return true;
+    const lo = keyCmp(key, range.lower);
+    const hi = keyCmp(key, range.upper);
+    const above = range.lowerOpen ? lo > 0 : lo >= 0;
+    const below = range.upperOpen ? hi < 0 : hi <= 0;
+    return above && below;
+}
+
 function makeFakeIDB() {
-    const stores = new Map();
-    function open(name, version) {
-        const req = { result: fakeDB, onupgradeneeded: null, onsuccess: null, onerror: null };
-        // Fire asynchronously, like a real IDB request.
-        Promise.resolve().then(() => { req.onupgradeneeded?.(); req.onsuccess?.(); });
-        return req;
+    const stores = new Map();     // name -> Map(jsonKey -> record)
+    const keyPaths = new Map();   // name -> keyPath array
+
+    const keyOf = (name, rec) => (keyPaths.get(name) || ['id']).map((f) => rec[f]);
+    const jsonKey = (name, rec) => JSON.stringify(keyOf(name, rec));
+    const micro = (fn) => Promise.resolve().then(() => Promise.resolve().then(fn));
+
+    function request(value) {
+        return { result: value, onsuccess: null, onerror: null };
     }
-    function makeRequest(value, assignLater = false) {
-        const r = { result: value, onsuccess: null, onerror: null };
-        // Run onsuccess on the next microtask (async, like a real IDB req).
-        // The deferred variant gives the caller one synchronous turn to
-        // attach its own onsuccess first (mimics cursor assignment pattern).
-        Promise.resolve().then(() => Promise.resolve().then(() =>
-            r.onsuccess?.({ target: r, result: value })));
-        return r;
-    }
+
     const fakeDB = {
-        objectStoreNames: { contains: () => false },
-        createObjectStore(_n) { return fakeOS; },
-        transaction(_store, mode) {
+        objectStoreNames: { contains: (n) => stores.has(n) },
+        createObjectStore(name, opts) {
+            stores.set(name, new Map());
+            keyPaths.set(name, opts.keyPath);
+            return store(name);
+        },
+        deleteObjectStore(name) {
+            stores.delete(name);
+            keyPaths.delete(name);
+        },
+        transaction(name) {
             const tx = {
-                objectStore() { return fakeOS; },
-                oncomplete: null, onerror: null, onabort: null,
-                error: null,
+                objectStore: () => store(name),
+                oncomplete: null, onerror: null, onabort: null, error: null,
             };
-            // Complete well after request-level microtasks and cursor
-            // iteration steps have settled (real IDB keeps a tx alive while
-            // requests are pending; the shim approximates with a delay).
-            const done = () => tx.oncomplete?.();
-            Promise.resolve().then(() => Promise.resolve().then(() =>
-                Promise.resolve().then(() => Promise.resolve().then(() =>
-                    Promise.resolve().then(() => Promise.resolve().then(done))))));
+            // A macrotask: every request/cursor microtask chain has drained.
+            setTimeout(() => tx.oncomplete?.(), 0);
             return tx;
         },
     };
-    const fakeOS = {
-        createIndex(_n, _kp) { /* records are keyed directly in Map */ },
-        put(rec) { stores.set(rec.id, rec); return makeRequest(rec.id); },
-        get(id) { return makeRequest(stores.get(id)); },
-        clear() { stores.clear(); return makeRequest(undefined); },
-        count() { return makeRequest(stores.size); },
-        index(_name) { return fakeOS; },
-        openCursor(range) {
-            const recs = [...stores.values()].filter(r => !range || range._eq === undefined || r.entryId === range._eq);
-            let i = 0;
-            const req = { onsuccess: null };
-            function step() {
-                const cur = i < recs.length
-                    ? { delete() { stores.delete(recs[i].id); }, continue() { i++; Promise.resolve().then(step); } }
-                    : null;
-                req.onsuccess?.({ target: { result: cur }, result: cur });
-            }
-            Promise.resolve().then(() => Promise.resolve().then(step));
+
+    function store(name) {
+        const map = stores.get(name);
+        return {
+            createIndex() {},
+            put(rec) {
+                map.set(jsonKey(name, rec), rec);
+                const r = request(keyOf(name, rec));
+                micro(() => r.onsuccess?.({ target: r, result: r.result }));
+                return r;
+            },
+            get(key) {
+                const val = map.get(JSON.stringify(key));
+                const r = request(val);
+                micro(() => r.onsuccess?.({ target: r, result: val }));
+                return r;
+            },
+            clear() {
+                map.clear();
+                const r = request(undefined);
+                micro(() => r.onsuccess?.({ target: r, result: undefined }));
+                return r;
+            },
+            count() {
+                const r = request(map.size);
+                micro(() => r.onsuccess?.({ target: r, result: map.size }));
+                return r;
+            },
+            index() { return index(name); },
+            openCursor(range) { return cursor(name, null, range); },
+        };
+    }
+
+    function index(name) {
+        return { openCursor(range) { return cursor(name, 'library_id', range); } };
+    }
+
+    function cursor(name, indexField, range) {
+        const map = stores.get(name);
+        const filtered = [...map.values()]
+            .filter((rec) => inRange(indexField ? rec[indexField] : keyOf(name, rec), range))
+            .sort((a, b) => keyCmp(
+                indexField ? a[indexField] : keyOf(name, a),
+                indexField ? b[indexField] : keyOf(name, b)));
+        let i = 0;
+        const req = { onsuccess: null };
+        function step() {
+            const rec = i < filtered.length ? filtered[i] : null;
+            if (!rec) { req.onsuccess?.({ target: { result: null }, result: null }); return; }
+            const cur = {
+                value: rec,
+                delete() { map.delete(jsonKey(name, rec)); },
+                continue() { i++; micro(step); },
+            };
+            req.onsuccess?.({ target: { result: cur }, result: cur });
+        }
+        micro(step);
+        return req;
+    }
+
+    return {
+        open(_name, _version) {
+            const req = { result: fakeDB, onupgradeneeded: null, onsuccess: null, onerror: null };
+            micro(() => { req.onupgradeneeded?.(); req.onsuccess?.(); });
             return req;
         },
     };
-    return { open, _stores: stores };
 }
 
-// ── Test 1: module imports safely, but storage calls REJECT without indexedDB ──
-// Importing must not throw (Node/CI friendliness). Calling must NOT resolve to a
-// neutral value: a silent null/0 is indistinguishable from "no cached audio" and
-// would hide a completely broken cache from the UI.
+const KEY = ['library_id', 'start', 'len', 'model', 'voice'];
+function block(library_id, start, len, model, voice) {
+    return { library_id, start, len, model, voice, audio: new Blob(['fake']) };
+}
+
+// ── Test 1: import is safe, storage calls REJECT without indexedDB ──────────
 test('module guards: import is safe, storage calls reject without indexedDB', async () => {
-    const { get, count, clear, removeByEntry } = await import('./audioCache.js');
-    await assert.rejects(() => get('whatever'), /IndexedDB unavailable/);
-    await assert.rejects(() => count(), /IndexedDB unavailable/);
-    await assert.rejects(() => clear(), /IndexedDB unavailable/);
-    await assert.rejects(() => removeByEntry('anyid'), /IndexedDB unavailable/);
+    const c = await import('./audioCache.js');
+    await assert.rejects(() => c.getBlock('e', 0, 5, 'm', 'v'), /IndexedDB unavailable/);
+    await assert.rejects(() => c.blocksForSpan('e', 0, 5), /IndexedDB unavailable/);
+    await assert.rejects(() => c.blocksForEntry('e'), /IndexedDB unavailable/);
+    await assert.rejects(() => c.removeByLibrary('e'), /IndexedDB unavailable/);
+    await assert.rejects(() => c.clear(), /IndexedDB unavailable/);
+    await assert.rejects(() => c.count(), /IndexedDB unavailable/);
 });
 
-// ── Test 2: recordId is deterministic and distinct per content ───────────────
-// Uses the real request body shape produced by fetchChunk, not a minimal
-// object — key derivation must be exercised with the payload actually sent.
-test('recordId: same body -> same key, different body -> different key', async () => {
-    const { recordId } = await import('./audioCache.js');
-    const body = { input: 'hello world', voice: 'alloy', model: 'm', instruct: 'calm', backend: 'piper' };
-    const a = recordId(body);
-    const b = recordId({ input: 'hello world', voice: 'alloy', model: 'm', instruct: 'calm', backend: 'piper' });
-    const c = recordId({ ...body, input: 'hello worm' });
-    const d = recordId({ ...body, voice: 'onyx' });
-    const e = recordId({ ...body, backend: 'kokoro' });
-    assert.equal(a, b);
-    assert.notEqual(a, c);
-    assert.notEqual(a, d);
-    assert.notEqual(a, e);
-    assert.match(a, /^fnv-[0-9a-f]{32}$/, 'key must be plain FNV, not crypto');
-});
-
-// ── Test 2b: key identity == request identity ──────────────────────────────
-// The key must be a hash of exactly the serialized request body. Guards against
-// reintroducing a second field list that can drift from what fetch() sends.
-test('recordId hashes exactly the serialized fetch body', async () => {
-    const { recordId } = await import('./audioCache.js');
-    const fetchBody = { input: 'chunk', voice: 'v', model: 'm', instruct: '', backend: 'b' };
-    assert.equal(recordId(fetchBody), recordId(JSON.parse(JSON.stringify(fetchBody))));
-    // Any added field is part of the key — a new request parameter cannot be
-    // sent without changing the key.
-    assert.notEqual(recordId(fetchBody), recordId({ ...fetchBody, speed: 1.2 }));
-});
-
-// ── Test 2c: hashKey is environment-independent ────────────────────────────
-// The regression this replaces: key derivation once branched on crypto.subtle,
-// which is undefined on plain http:// origins (how the app is actually served
-// on LAN/VPN IPs). The same request then produced different keys per origin and
-// the off-origin branch threw. recordId is now synchronous and depends on no
-// ambient API, so it cannot diverge by environment.
-test('hashKey needs no ambient crypto API and handles non-BMP text', async () => {
-    const { hashKey, recordId } = await import('./audioCache.js');
-
-    assert.equal(typeof crypto.subtle, 'object', 'Node sanity: subtle exists but must be unused');
-
-    assert.equal(hashKey('hello'), hashKey('hello'));
-    assert.notEqual(hashKey('hello'), hashKey('hellp'));
-    assert.match(hashKey('日本語🎉'), /^fnv-[0-9a-f]{32}$/);
-
-    // Same body, derived while subtle is deleted entirely: identical key.
-    const before = recordId({ input: 'chunk', voice: 'v', model: 'm', instruct: '', backend: 'b' });
-    const desc = Object.getOwnPropertyDescriptor(globalThis.crypto, 'subtle');
-    try {
-        Object.defineProperty(globalThis.crypto, 'subtle', { value: undefined, configurable: true });
-        const after = recordId({ input: 'chunk', voice: 'v', model: 'm', instruct: '', backend: 'b' });
-        assert.equal(after, before, 'key must not depend on crypto availability');
-    } finally {
-        if (desc) Object.defineProperty(globalThis.crypto, 'subtle', desc);
-        else delete globalThis.crypto.subtle;
-    }
-});
-
-// ── Test 3: save/get round-trip + overwrite on same key via in-memory shim ──
-test('save/get round-trip against an in-memory IDB shim', async () => {
-    // Inject the shim before the module reads `globalThis.indexedDB`.
-    const shim = makeFakeIDB();
-    globalThis.indexedDB = shim;
-    // Re-import fresh so module-level memoized _dbp rebuilds.
+// ── Test 2: save/getBlock round-trip on the compound key ────────────────────
+test('save/getBlock round-trip against an in-memory IDB shim', async () => {
+    globalThis.indexedDB = makeFakeIDB();
     const cache = await import('./audioCache.js');
-
-    const id = await cache.recordId({ input: 'chunk-text', voice: 'v' });
-    await cache.save({ id, entryId: 'entry-1', audio: new Blob(['fake']), savedAt: 1 });
-    const rec = await cache.get(id);
-    assert.ok(rec);
-    assert.equal(rec.entryId, 'entry-1');
-    assert.ok(rec.audio instanceof Blob);
-
-    // Overwrite same key is allowed (put semantics)
-    await cache.save({ id, entryId: 'entry-9', audio: new Blob(['x']), savedAt: 2 });
-    assert.equal((await cache.get(id)).entryId, 'entry-9');
-    delete globalThis.indexedDB;
-});
-
-// ── Test 4: removeByEntry deletes exactly the tagged records ───────────────
-test('removeByEntry evicts only the target entry\'s records', async () => {
-    const shim = makeFakeIDB();
-    globalThis.indexedDB = shim;
-    const cache = await import('./audioCache.js');
-
-    const idA1 = await cache.recordId({ input: 'a1', voice: 'v' });
-    const idA2 = await cache.recordId({ input: 'a2', voice: 'v' });
-    const idB  = await cache.recordId({ input: 'b',  voice: 'v' });
-    await cache.save({ id: idA1, entryId: 'lib-A', audio: new Blob(['1']), savedAt: 1 });
-    await cache.save({ id: idA2, entryId: 'lib-A', audio: new Blob(['2']), savedAt: 2 });
-    await cache.save({ id: idB,  entryId: 'lib-B', audio: new Blob(['3']), savedAt: 3 });
-
-    const removed = await cache.removeByEntry('lib-A');
-    assert.equal(removed, 2);
-    assert.equal(await cache.get(idA1), null);
-    assert.equal(await cache.get(idA2), null);
-    assert.ok(await cache.get(idB));   // untouched
-    delete globalThis.indexedDB;
-});
-
-// ── Test 5: clear() empties everything ─────────────────────────────────────
-test('clear() empties the store', async () => {
-    const shim = makeFakeIDB();
-    globalThis.indexedDB = shim;
-    const cache = await import('./audioCache.js');
-
-    // Isolate: the shim store persists across tests in this file.
     await cache.clear();
 
-    const id = await cache.recordId({ input: 'x', voice: 'v' });
-    await cache.save({ id, entryId: 'e', audio: new Blob(['z']), savedAt: 1 });
+    await cache.save(block('lib-1', 0, 10, 'piper', 'voice-a'));
+    const rec = await cache.getBlock('lib-1', 0, 10, 'piper', 'voice-a');
+    assert.ok(rec);
+    assert.equal(rec.library_id, 'lib-1');
+    assert.equal(rec.start, 0);
+    assert.equal(rec.len, 10);
+    assert.ok(rec.audio instanceof Blob);
+
+    // A different voice at the same span is a different block (a miss).
+    assert.equal(await cache.getBlock('lib-1', 0, 10, 'piper', 'voice-b'), null);
+    // A different span is a miss.
+    assert.equal(await cache.getBlock('lib-1', 10, 5, 'piper', 'voice-a'), null);
+});
+
+// ── Test 3: blocksForSpan returns exactly the prefix (any model/voice) ──────
+test('blocksForSpan returns every model/voice for one exact span', async () => {
+    const cache = await import('./audioCache.js');
+    await cache.clear();
+
+    await cache.save(block('lib-1', 0, 10, 'piper', 'a'));
+    await cache.save(block('lib-1', 0, 10, 'supertonic-3', ''));
+    await cache.save(block('lib-1', 0, 12, 'piper', 'a'));   // different len
+    await cache.save(block('lib-2', 0, 10, 'piper', 'a'));   // different library
+
+    const got = await cache.blocksForSpan('lib-1', 0, 10);
+    assert.equal(got.length, 2);
+    assert.deepEqual(new Set(got.map(r => `${r.model}-${r.voice}`)),
+        new Set(['piper-a', 'supertonic-3-']));
+});
+
+// ── Test 4: blocksForEntry returns all blocks for one library ───────────────
+test('blocksForEntry returns every block for one library id', async () => {
+    const cache = await import('./audioCache.js');
+    await cache.clear();
+
+    await cache.save(block('lib-1', 0, 10, 'piper', 'a'));
+    await cache.save(block('lib-1', 10, 5, 'piper', 'a'));
+    await cache.save(block('lib-2', 0, 10, 'piper', 'a'));
+
+    const got = await cache.blocksForEntry('lib-1');
+    assert.equal(got.length, 2);
+    assert.deepEqual(got.map(r => r.start).sort(), [0, 10]);
+});
+
+// ── Test 5: removeByLibrary deletes exactly the tagged blocks ───────────────
+test('removeByLibrary evicts only the target library\'s blocks', async () => {
+    const cache = await import('./audioCache.js');
+    await cache.clear();
+
+    await cache.save(block('lib-A', 0, 10, 'piper', 'a'));
+    await cache.save(block('lib-A', 10, 5, 'piper', 'a'));
+    await cache.save(block('lib-B', 0, 10, 'piper', 'a'));
+
+    const removed = await cache.removeByLibrary('lib-A');
+    assert.equal(removed, 2);
+    assert.equal(await cache.getBlock('lib-A', 0, 10, 'piper', 'a'), null);
+    assert.equal(await cache.getBlock('lib-A', 10, 5, 'piper', 'a'), null);
+    assert.ok(await cache.getBlock('lib-B', 0, 10, 'piper', 'a'));
+});
+
+// ── Test 6: clear() empties the store ───────────────────────────────────────
+test('clear() empties the store', async () => {
+    const cache = await import('./audioCache.js');
+    await cache.clear();
+
+    await cache.save(block('lib-1', 0, 10, 'piper', 'a'));
     assert.equal(await cache.count(), 1);
     await cache.clear();
     assert.equal(await cache.count(), 0);
-    assert.equal(await cache.get(id), null);
-    delete globalThis.indexedDB;
+    assert.equal(await cache.getBlock('lib-1', 0, 10, 'piper', 'a'), null);
 });

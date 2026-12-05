@@ -8,8 +8,8 @@ import assert from 'node:assert/strict';
 test('chunkedPlayback: beginChunked(START_STREAM) precedes METADATA + SET_TOTAL', async () => {
     const src = readFileSync(new URL('./chunkedPlayback.js', import.meta.url), 'utf8');
     const mBegin = /beginChunked\(resume, pin\)/.exec(src);
-    const mMeta = /dispatch\(\{ type: 'METADATA', chunks/.exec(src);
-    const mTotal = /dispatch\(\{ type: 'SET_TOTAL', count: chunks\.length \}\)/.exec(src);
+    const mMeta = /dispatch\(\{ type: 'METADATA', chunks: spans\.map/.exec(src);
+    const mTotal = /dispatch\(\{ type: 'SET_TOTAL', count: spans\.length \}\)/.exec(src);
     assert.ok(mBegin && mMeta && mTotal, 'all three calls present');
     assert.ok(mBegin.index < mMeta.index && mMeta.index < mTotal.index,
         'beginChunked must run before METADATA before SET_TOTAL');

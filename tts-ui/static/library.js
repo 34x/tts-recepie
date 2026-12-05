@@ -25,15 +25,16 @@ export const MAX_VARIANTS = 8;
 // Single tunable knob — change here, nowhere else.
 export const LIBRARY_CAP_UNITS = 2 * 1024 * 1024;
 
-// djb2 string hash — synchronous, dependency-free. Used only as a dedupe key
-// (not a security boundary), so collisions are acceptable; dedupe compares
-// normalized text as well.
-export function djb2(str) {
-    let h = 5381;
-    for (let i = 0; i < str.length; i++) {
-        h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+// 64-bit FNV-1a (single lane, same family as audioCache's hash). Used only as
+// a dedupe key (not a security boundary), so 64 bits makes collisions a
+// non-issue. Deterministic across environments: no crypto.subtle, which is
+// undefined on plain http:// origins.
+export function fnv1a_64(str) {
+    let h = 0xcbf29ce484222325n;
+    for (const ch of str) {
+        h = BigInt.asUintN(64, (h ^ BigInt(ch.codePointAt(0))) * 0x100000001b3n);
     }
-    return h.toString(36);
+    return h.toString(16).padStart(16, '0');
 }
 
 // Normalize for dedupe: trim + collapse internal whitespace. Case-sensitive.
@@ -124,14 +125,16 @@ export function createLibrary(store = makeLocalStore(), opts = {}) {
 
     // Keep newest entries until the cap is reached. The newest is always kept
     // even if it alone exceeds the cap, so a save is never silently lost.
+    // The cap is measured in UTF-16 code units — `text.length`, the same unit
+    // the cap and the display length count.
     function evict(entries) {
         const newestFirst = entries.slice().sort((a, b) => b.lastUsedAt - a.lastUsedAt);
         const keep = new Set();
         let total = 0;
         for (const e of newestFirst) {
-            if (keep.size === 0 || total + e.chars <= cap) {
+            if (keep.size === 0 || total + e.text.length <= cap) {
                 keep.add(e.id);
-                total += e.chars;
+                total += e.text.length;
             }
         }
         return entries.filter(e => keep.has(e.id));
@@ -145,7 +148,7 @@ export function createLibrary(store = makeLocalStore(), opts = {}) {
 
         /** Stable id for a text — the dedupe key, without saving. */
         idFor(text) {
-            return djb2(normalize(text));
+            return fnv1a_64(normalize(text));
         },
 
         /** Single entry by id, or null. */
@@ -160,7 +163,7 @@ export function createLibrary(store = makeLocalStore(), opts = {}) {
         save(text, variant = null) {
             const norm = normalize(text);
             if (!norm) return this.list();
-            const id = djb2(norm);
+            const id = fnv1a_64(norm);
             const existing = load();
             const prior = existing.find(e => e.id === id);
             const entries = existing.filter(e => e.id !== id);
@@ -168,7 +171,6 @@ export function createLibrary(store = makeLocalStore(), opts = {}) {
             entries.push({
                 id,
                 text,
-                chars: text.length,
                 lastUsedAt: now(),
                 lastChunk: prior ? prior.lastChunk : 0,
                 variants,
