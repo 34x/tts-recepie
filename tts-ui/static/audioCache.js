@@ -125,31 +125,16 @@ export function getBlock(library_id, start, len, model, voice) {
 }
 
 /**
- * All blocks for one exact chunk span — the `(library_id, start, len)` prefix
- * of the primary key, any model/voice. This is the "all voices for this chunk"
- * query. Ordered by the primary key (model, then voice).
- */
-export function blocksForSpan(library_id, start, len) {
-    if (!hasIDB()) return _unavailable();
-    return _open().then(db => {
-        const tx = db.transaction(STORE, 'readonly');
-        const os = tx.objectStore(STORE);
-        // [library_id, start, len] .. [library_id, start, len, []] — the empty
-        // array upper bound sorts after every string, so it captures every
-        // (model, voice) tail for this prefix.
-        const range = IDBKeyRange.bound(
-            [library_id, start, len],
-            [library_id, start, len, []],
-            false, false);
-        return _collect(os.openCursor(range), tx);
-    });
-}
-
-/**
  * Every block for one library entry, ordered by the primary key (start, len,
- * model, voice). Used for status scans and for the interval/covering queries
- * that handle a chunk-size change (IndexedDB has no interval query; this is a
- * cheap per-entry scan).
+ * model, voice). This is the ONE read path used for multi-block questions
+ * (failsafe options, R3 miss messages) — callers filter it in JS with
+ * cacheLookup.js. A prefix-range query on `(library_id, start, len)` is
+ * deliberately not offered: it would answer only the exact-span case, while
+ * the questions the UI actually asks are overlap-based (a chunk-size change
+ * makes the current span differ from the stored one). One query, one meaning.
+ *
+ * IndexedDB has no interval query, so this is a cheap per-entry scan
+ * (≤ hundreds of blocks).
  */
 export function blocksForEntry(library_id) {
     if (!hasIDB()) return _unavailable();
@@ -178,13 +163,15 @@ export function removeByLibrary(library_id) {
     }));
 }
 
-/** Empty the whole audio cache. */
+/** Empty the whole audio cache. No in-app caller: the user-facing removal
+ *  path is removeByLibrary (library delete). Kept as the maintenance escape
+ *  hatch for a settings action / console use. */
 export function clear() {
     if (!hasIDB()) return _unavailable();
     return _open().then(db => _tx(db, 'readwrite', os => os.clear()));
 }
 
-/** Number of blocks currently stored (diagnostic). */
+/** Number of blocks currently stored. Diagnostic only — no in-app caller. */
 export function count() {
     if (!hasIDB()) return _unavailable();
     return _open().then(db => _tx(db, 'readonly', os => os.count()));

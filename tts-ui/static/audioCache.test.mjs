@@ -159,7 +159,6 @@ function block(library_id, start, len, model, voice) {
 test('module guards: import is safe, storage calls reject without indexedDB', async () => {
     const c = await import('./audioCache.js');
     await assert.rejects(() => c.getBlock('e', 0, 5, 'm', 'v'), /IndexedDB unavailable/);
-    await assert.rejects(() => c.blocksForSpan('e', 0, 5), /IndexedDB unavailable/);
     await assert.rejects(() => c.blocksForEntry('e'), /IndexedDB unavailable/);
     await assert.rejects(() => c.removeByLibrary('e'), /IndexedDB unavailable/);
     await assert.rejects(() => c.clear(), /IndexedDB unavailable/);
@@ -186,23 +185,7 @@ test('save/getBlock round-trip against an in-memory IDB shim', async () => {
     assert.equal(await cache.getBlock('lib-1', 10, 5, 'piper', 'voice-a'), null);
 });
 
-// ── Test 3: blocksForSpan returns exactly the prefix (any model/voice) ──────
-test('blocksForSpan returns every model/voice for one exact span', async () => {
-    const cache = await import('./audioCache.js');
-    await cache.clear();
-
-    await cache.save(block('lib-1', 0, 10, 'piper', 'a'));
-    await cache.save(block('lib-1', 0, 10, 'supertonic-3', ''));
-    await cache.save(block('lib-1', 0, 12, 'piper', 'a'));   // different len
-    await cache.save(block('lib-2', 0, 10, 'piper', 'a'));   // different library
-
-    const got = await cache.blocksForSpan('lib-1', 0, 10);
-    assert.equal(got.length, 2);
-    assert.deepEqual(new Set(got.map(r => `${r.model}-${r.voice}`)),
-        new Set(['piper-a', 'supertonic-3-']));
-});
-
-// ── Test 4: blocksForEntry returns all blocks for one library ───────────────
+// ── Test 3: blocksForEntry returns all blocks for one library ───────────────
 test('blocksForEntry returns every block for one library id', async () => {
     const cache = await import('./audioCache.js');
     await cache.clear();
@@ -216,7 +199,7 @@ test('blocksForEntry returns every block for one library id', async () => {
     assert.deepEqual(got.map(r => r.start).sort(), [0, 10]);
 });
 
-// ── Test 5: removeByLibrary deletes exactly the tagged blocks ───────────────
+// ── Test 4: removeByLibrary deletes exactly the tagged blocks ───────────────
 test('removeByLibrary evicts only the target library\'s blocks', async () => {
     const cache = await import('./audioCache.js');
     await cache.clear();
@@ -232,7 +215,7 @@ test('removeByLibrary evicts only the target library\'s blocks', async () => {
     assert.ok(await cache.getBlock('lib-B', 0, 10, 'piper', 'a'));
 });
 
-// ── Test 6: clear() empties the store ───────────────────────────────────────
+// ── Test 5: clear() empties the store ───────────────────────────────────────
 test('clear() empties the store', async () => {
     const cache = await import('./audioCache.js');
     await cache.clear();
