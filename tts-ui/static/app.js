@@ -4,7 +4,7 @@ import { SVG_ICONS } from './icons.js';
 import * as render from './render.js';
 import * as playback from './playback.js';
 import { fetchConfig, getChunkSizes, selectModelVoice } from './api.js';
-import { startChunked, seekChunked, endChunked, pumpCovers, retargetSession, currentSession } from './chunkedPlayback.js';
+import { startChunked, seekChunked, endChunked, pumpCovers, retargetSession, currentSession, onNetworkOnline } from './chunkedPlayback.js';
 import { library } from './library.js';
 import { removeByLibrary, blocksForEntry, getBlock } from './audioCache.js';
 import { chunkSizesFrom, chooseVariant } from './variantPick.js';
@@ -123,6 +123,9 @@ function reportOffline() {
 }
 window.addEventListener('offline', reportOffline);
 reportOffline();
+// Coming back online re-arms the cache-only latch and resumes the pump
+// from the first undownloaded chunk — no app restart needed.
+window.addEventListener('online', onNetworkOnline);
 
 // ── Settings panel ───────────────────────────────────────────────────────
 

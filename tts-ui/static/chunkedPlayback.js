@@ -12,7 +12,7 @@
 import { chunkTextSpans } from './chunker.js';
 import { getChunkSizes } from './api.js';
 import { dispatch, getState, downloadedCount } from './state.js';
-import { beginChunked, sendPart, rearmChunked, completeChunked } from './playback.js';
+import { beginChunked, sendPart, rearmChunked, completeChunked, reviveChunked } from './playback.js';
 import { computePin } from './settingsPin.js';
 import { getBlock, blocksForEntry, save as cacheSave } from './audioCache.js';
 import { missMessage } from './cacheLookup.js';
@@ -32,7 +32,8 @@ const CONCURRENCY = 1;       // max in-flight chunk requests (1 = strictly one a
 // public URL). Cert-loss reports as 'go' (internet up, origin not answering),
 // which is a reconnect remedy, not an offline one.
 let _networkMode = 'unknown';   // 'unknown' | 'ok' | 'offline' | 'unreachable'
-let _networkChecked = false;    // probe at most once per session
+let _networkChecked = false;    // probe at most once per connectivity epoch;
+                                // onNetworkOnline() re-arms it so a reconnect retries
 
 const NETWORK_MESSAGES = {
     offline: 'Offline — playing cached audio only.',
@@ -133,13 +134,9 @@ export function seekChunked(idx) {
     const spans = _session.spans;
     const target = Math.max(0, Math.min(spans.length - 1, Math.trunc(idx) || 0));
     dispatch({ type: 'SEEK_AT', idx: target });
+    reviveChunked();        // pump may have completed; sendPart needs a live session
     rearmChunked(target);   // move audio cursor (instant if cached)
-    _abortPump();
-    const gen = _pumpGen;
-    // isLast: the last *chunk index in the whole text* — sendPart uses it to
-    // close the session, so a partial pump (target → end) still finishes when
-    // the text's final chunk lands.
-    _pump(target, gen, spans.length - 1);
+    resumePump(target);
 }
 
 export function startChunked(opts) {
@@ -394,6 +391,40 @@ function _pump(start, gen, last) {
         }
         completeChunked();
     })().catch(e => { if (!stale()) dispatch({ type: 'STREAM_ERROR', msg: e.message }); });
+}
+
+/** Abort the live pump and start a fresh one at `start` → end. The caller
+ * owns whether the play cursor moves (seekChunked) or stays put
+ * (onNetworkOnline). */
+function resumePump(start) {
+    _abortPump();
+    const gen = _pumpGen;
+    // isLast: the last *chunk index in the whole text* — sendPart uses it to
+    // close the session, so a partial pump (start → end) still finishes when
+    // the text's final chunk lands.
+    _pump(start, gen, _session.spans.length - 1);
+}
+
+/**
+ * Browser 'online' transition: the cache-only latch was a snapshot of the
+ * connectivity at classification time, not a live status. Re-arm the probe
+ * and resume the pump from the first chunk that never made it into the
+ * cache, so a reconnect downloads without restarting the app. Deliberately
+ * does NOT move the play cursor (unlike seekChunked): a reconnect must not
+ * halt or restart whatever the user is currently listening to. No-op when
+ * there is no session or the latch was never set (never classified, or
+ * already 'ok' — the normal retry path already handles that).
+ */
+export function onNetworkOnline() {
+    if (!_session || !skipNetwork(_networkMode)) return false;
+    _networkMode = 'unknown';
+    _networkChecked = false;
+    const firstMissing = getState().chunks.findIndex(
+        c => c && !c.audio && c.state !== 'downloading');
+    if (firstMissing < 0) return true; // latch reset; nothing to fetch
+    reviveChunked(); // pump may have completed; sendPart needs a live session
+    resumePump(firstMissing);
+    return true;
 }
 
 /** Clear the session (used when leaving playback) so a later seek is a no-op. */

@@ -12,7 +12,7 @@ import { dispatch, getState } from './state.js';
 const MIME = 'audio/mpeg';
 // Build marker — if this line is missing from the console, you are running
 // STALE code (service worker cache). Every code change bumps this version.
-console.log('[tts-build] playback.js v7-chunked');
+console.log('[tts-build] playback.js v8-chunked');
 
 let player = null;          // <audio> element (set via init)
 let t0 = 0;                 // session start timestamp (for timing logs)
@@ -220,6 +220,20 @@ export function completeChunked() {
         _onChunkEnded(getState().playIdx);
     }
     fin?.();
+}
+
+/**
+ * Re-open a chunked session whose pump already completed (completeChunked
+ * cleared chunkedFinish). Without this, seekChunked() after the tail would
+ * fetch a missing chunk but sendPart() would discard it on the
+ * `!chunkedFinish` guard — the blob would be cached yet never ingested or
+ * played. No-op while a session is live. rearmChunked() still decides
+ * play-vs-halt for the target.
+ */
+export function reviveChunked() {
+    if (chunkedFinish) return;
+    chunkedFinish = () => {};
+    streamComplete = false;
 }
 
 export function beginChunked(resumeAt = 0, pin = null) {
