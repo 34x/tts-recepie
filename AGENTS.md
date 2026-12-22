@@ -83,6 +83,9 @@ be listed in `sw.js` `STATIC_ASSETS` — `precache.test.mjs` enforces it.
 | `render.js` | DOM sync from state |
 | `playback.js` | every audio decision (start / continue / finish / seek) |
 | `chunkedPlayback.js` | per-chunk fetch pump, cache read/write, retries |
+| `mediaSession.js` | lockscreen/Control-Center surface: MediaSession metadata, char-estimated positionState, OS action routing via closures injected from app.js (audio decisions stay in `playback.js`) |
+| `keepAlive.js` | iOS silent-hold keep-alive: `SilentHoldKeeper` (pause without native pause, audio-clock hard-pause, never-revoked silent WAV source), `seekWhenReady`, `isIOSLike` |
+| `interruption.js` | OS-interruption & play-rejection recovery: probe-resume schedule, AbortError/NotAllowedError classification, D6 visibility rules (visible pause → probes; hidden → resume on next foreground; rejected `play()` retries regardless) |
 | `chunker.js` | client-side chunking (must stay parity with `server.py`) |
 | `api.js` | `/config` fetch + snapshot, model/voice selectors, selection persistence |
 | `library.js` | saved-text store (localStorage) |
@@ -168,7 +171,7 @@ be listed in `sw.js` `STATIC_ASSETS` — `precache.test.mjs` enforces it.
   has no consumer and should not be extended.
 - `shared/text_cleaner.py` is per-engine (Piper) — not used by the UI proxy.
 - **The SW `CACHE` name must be bumped whenever a precached module changes**
-  (`tts-ui-v16` today). Precache is the offline boot fallback; `precache.test.mjs`
+  (`tts-ui-v19` today). Precache is the offline boot fallback; `precache.test.mjs`
   asserts every local import is listed and `sw-cache.test.mjs` asserts the
   version/`/config` split. A new module that is not precached boots online
   only and fails offline.

@@ -7,10 +7,12 @@
 
 export const SETTINGS_KEY = 'tts-ui.settings';
 
-/** Defaults: chunked is the only transport; paste auto-fire off. */
+/** Defaults: chunked is the only transport; paste auto-fire off; the iOS
+ *  lockscreen keep-alive is on (Settings → “Keep lockscreen audio alive”). */
 export const DEFAULTS = Object.freeze({
     pasteStream: false,
     normalizeText: true,
+    keepLockscreenAlive: true,
 });
 
 const KEYS = Object.keys(DEFAULTS);

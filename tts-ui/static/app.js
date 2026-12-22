@@ -5,6 +5,8 @@ import * as render from './render.js';
 import * as playback from './playback.js';
 import { fetchConfig, getChunkSizes, selectModelVoice } from './api.js';
 import { startChunked, seekChunked, endChunked, pumpCovers, retargetSession, currentSession, onNetworkOnline } from './chunkedPlayback.js';
+import { initMediaSession, seekTarget } from './mediaSession.js';
+import { isIOSLike } from './keepAlive.js';
 import { library } from './library.js';
 import { removeByLibrary, blocksForEntry, getBlock } from './audioCache.js';
 import { chunkSizesFrom, chooseVariant } from './variantPick.js';
@@ -19,8 +21,53 @@ import { BUILD } from './version.js';
 
 const player = document.getElementById('player');
 render.init();
-playback.init(player);
+// iOS silent-hold gate (lockscreen-plan.md REQ-4/D4): Settings toggle ∧ iOS.
+// settingsStore is created further below; the closure only runs on the first
+// pause(), long after boot — no TDZ at call time.
+playback.init(player, {
+    shouldKeepAlive: () => settingsStore.get().keepLockscreenAlive && isIOSLike(),
+});
 theme.init();
+
+// ── Lockscreen / Control Center surface (lockscreen-plan.md REQ-1) ────────
+// mediaSession.js owns navigator.mediaSession ONLY; every OS action routes
+// back through these closures so audio decisions keep their single owner
+// (playback.js). Function declarations below are hoisted, so the wiring can
+// live here, next to playback.init.
+initMediaSession(player, {
+    onPlay: () => togglePlayPause(),
+    onPause: () => {
+        // REQ-4e (AirPods flip-flop): while holding, the OS surface already
+        // shows ▶ — a `pause` action arriving now is an accessory stem asking
+        // to wake the real track. In-app pauses never route through this
+        // closure, so the inversion is scoped to OS-originated actions only.
+        if (playback.isHolding()) playback.resume();
+        else playback.pause();
+    },
+    onPrev: () => {
+        const s = getState();
+        if (s.playIdx > 0) goToChunkAt(s.playIdx - 1);
+    },
+    onNext: () => {
+        const s = getState();
+        const total = s.totalChunks || s.chunks.length;
+        if (s.playIdx < total - 1) goToChunkAt(s.playIdx + 1);
+    },
+    // Estimated-seconds scrub → (chunk, offset) on the same SPEECH_RATE scale
+    // the positionState reports, so the scrubber lands where it aims.
+    onSeekTo: (sec) => {
+        const t = seekTarget(sec);
+        if (t) goToChunkAt(t.idx, t.offsetSec);
+    },
+    describeSession: () => {
+        const sel = document.getElementById('model');
+        return {
+            model: sel?.selectedOptions?.[0]?.dataset?.model || sel?.value || '',
+            voice: document.getElementById('voice')?.value || '',
+        };
+    },
+    isHolding: () => playback.isHolding(),   // triple-lock: positionState freezes at the breakpoint
+});
 document.body.classList.add('mode-chunked'); // chunked is the only transport
 
 // ── Reconnect boot (runs on every load) ──────────────────────────────────
@@ -38,7 +85,7 @@ render.syncTitle();
 // before any interaction so the panel reflects the saved state.
 const settingsStore = createSettingsStore();
 const savedSettings = settingsStore.get();
-for (const key of ['pasteStream', 'normalizeText']) {
+for (const key of ['pasteStream', 'normalizeText', 'keepLockscreenAlive']) {
     const el = document.getElementById(key);
     if (el) {
         el.checked = savedSettings[key];
@@ -342,23 +389,32 @@ document.getElementById('next-chunk').addEventListener('click', () => {
 //     would otherwise play 3 then die at the gap 4…11)
 //   - target downloaded, inside pump   → don't retarget (pump already covers it,
 //     so no in-flight request is wasted)
-function goToChunk(idx) {
+function goToChunkAt(idx, offsetSec = 0) {
     const s = getState();
     if (s.transport === 'chunked' && (!s.chunks[idx]?.audio || !pumpCovers(idx))) {
+        // Not downloadable-yet (or before the pump): retarget the fetch cursor
+        // and stage the scrub offset for when the audio arrives.
+        playback.setPendingSeekOffset(offsetSec);
         seekChunked(idx);
     } else {
-        playback.playAt(idx);
+        playback.playAt(idx, offsetSec);
     }
 }
+function goToChunk(idx) { goToChunkAt(idx, 0); }
 
-document.getElementById('play-pause').addEventListener('click', () => {
+function togglePlayPause() {
     const s = getState();
+    // REQ-6: ▶ from the lockscreen after the stream finished replays the
+    // text from the first chunk — a dead ▶ is the reported defect class.
+    if (s.finished) { goToChunk(0); return; }
     if (s.isPaused || player.paused) {
         playback.resume();
     } else {
         playback.pause();
     }
-});
+}
+
+document.getElementById('play-pause').addEventListener('click', togglePlayPause);
 
 // Speed button — stub for future integration
 const SPEEDS = [1, 1.25, 1.5, 0.75];

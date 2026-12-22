@@ -8,11 +8,13 @@
 // state lives in state.chunks[i].state. See state.js for the model.
 
 import { dispatch, getState } from './state.js';
+import { SilentHoldKeeper, seekWhenReady } from './keepAlive.js';
+import { InterruptionRecovery } from './interruption.js';
 
 const MIME = 'audio/mpeg';
 // Build marker — if this line is missing from the console, you are running
 // STALE code (service worker cache). Every code change bumps this version.
-console.log('[tts-build] playback.js v8-chunked');
+console.log('[tts-build] playback.js v12-resume-guard');
 
 let player = null;          // <audio> element (set via init)
 let t0 = 0;                 // session start timestamp (for timing logs)
@@ -22,9 +24,47 @@ let streamComplete = false; // ingestion finished (success or error)
 let chunkedStartAt = 0;       // first chunk to auto-play
 let chunkedAudioStarted = false;
 let chunkedFinish = null;     // completion callback set by beginChunked
+let keeper = null;            // iOS silent-hold keeper (keepAlive.js), created in init
+let interruption = null;     // OS-pause / play-rejection recovery (interruption.js), created in init
+let pendingSeekOffset = 0;     // seconds into the next-started chunk (lockscreen scrub, REQ-3 of
+                              // lockscreen-plan.md): staged when a scrub retargets to a chunk
+                              // that is not downloaded yet; consumed by the next _startAudioAt.
 
-export function init(audioEl) {
+export function init(audioEl, opts = {}) {
     player = audioEl;
+
+    // Interruption recovery (lockscreen-plan.md REQ-5, decision D6). The
+    // clock / visibility / watcher deps are injectable via opts.interruption
+    // (tests); production gets real setTimeout + document.
+    interruption = new InterruptionRecovery({
+        tryResume: () => player.play(),
+        onRecovered: () => { dispatch({ type: 'STATUS', text: '' }); },
+        onGiveUp: (context) => {
+            // Honest UI: the element is stalled/paused — say so, visibly.
+            // This replaces the old silent .catch(() => warn) (root cause C2).
+            dispatch({ type: 'SET_PAUSED', paused: true });
+            dispatch({
+                type: 'STATUS',
+                text: context === 'rejected'
+                    ? 'Playback stalled — tap ▶ to continue'
+                    : 'Paused — tap ▶ to resume',
+            });
+        },
+        onStatus: (text) => dispatch({ type: 'STATUS', text }),
+        ...(opts.interruption || {}),
+    });
+
+    // iOS silent-hold keeper (lockscreen-plan.md REQ-4). The gate is injected
+    // by app.js (Settings toggle ∧ iOS); the default gate never activates,
+    // so non-iOS and tests keep the plain native pause. The keeper's native
+    // pauses (hard-pause, exit) are INTENTIONAL: they mark the flag so the
+    // pause listener below classifies their element events correctly — a
+    // recovery probe must never wake the battery-saver hard-pause.
+    keeper = new SilentHoldKeeper(player, {
+        shouldActivate: opts.shouldKeepAlive ?? (() => false),
+        hardPauseMs: opts.hardPauseMs ?? 5 * 60 * 1000,
+        onNativePause: () => interruption.markIntentional(),
+    });
 
     // Reconcile the media element's REAL state into app state so the UI can't
     // get stuck showing "playing" when the browser pauses it on its own while
@@ -36,33 +76,81 @@ export function init(audioEl) {
     // on "play" until the next dispatch — the 'playing' event fired by the
     // replay restores it, so listening to both keeps the icon faithful.
     player.addEventListener('pause', () => {
+        if (keeper.isHolding()) return; // REQ-4a: hold machinery owns element events
+        // A chunk that reached its end fires 'pause' BEFORE 'ended' — that is
+        // the session's own heartbeat, not an OS interruption. Classifying it
+        // as one would arm a probe that races the auto-advance and litters
+        // the status with a false "Interrupted" at every chunk boundary.
+        if (player.ended) {
+            dispatch({ type: 'SET_PAUSED', paused: true });
+            return;
+        }
+        // Capture the chain status BEFORE the SET_PAUSED dispatch clears it —
+        // the reducer sets chainPlaying=false, and this event's meaning (plain
+        // paused vs OS interruption) depends on what was true a moment ago.
+        const wasChainPlaying = getState().chainPlaying && !getState().finished;
+        if (interruption.consumeIntentional()) {
+            dispatch({ type: 'SET_PAUSED', paused: true });
+            return;
+        }
+        // UNEXPECTED pause (call / Siri / route change): the UI shows the
+        // truth, and REQ-5/D6 recovery decides whether to probe-resume.
         dispatch({ type: 'SET_PAUSED', paused: true });
+        if (wasChainPlaying) interruption.onUnexpectedPause();
     });
     player.addEventListener('playing', () => {
+        if (keeper.isHolding()) return; // the silent loop's own start is not a resume
+        interruption.consumeIntentional(); // a stale mark never leaks into a later pause
+        interruption.notePlaying();         // audio is flowing — any pending recovery is moot
         dispatch({ type: 'SET_PAUSED', paused: false });
     });
 }
 
 // ── Internal: low-level audio element control ───────────────────────────────
 
-function _startAudioAt(i) {
+function _startAudioAt(i, offsetSec = 0) {
     const state = getState();
     const audio = state.chunks[i]?.audio;
     if (!audio) return;
 
+    // Consume any staged scrub offset: it belongs to the chunk this seek
+    // targeted, never to a later auto-advance (the halted old chunk cannot
+    // chain-advance while we wait for the target).
+    const off = offsetSec > 0 ? offsetSec : pendingSeekOffset;
+    pendingSeekOffset = 0;
+
+    // A live hold is always overridden here (REQ-4c): this function replaces
+    // the element source, so the keeper must stop referencing the old one.
+    // A new chunk start also supersedes any pending recovery probe (REQ-5).
+    interruption.cancelRecovery();
+    if (keeper.isHolding()) keeper.exitHold();
+
+    interruption.markIntentional();
     player.pause();
-    // Do NOT revoke blob URLs here — chunks may be replayed later.
-    // URLs are cleaned up only on stopAll() / new session start.
     player.src = audio.url;
     player.onended = () => _onChunkEnded(i);
     console.log(`[tts-timing] CHUNK_STARTED_PLAY idx=${i} +${(performance.now() - t0).toFixed(0)}ms`);
-    console.log(`[playback] ▶ chunk ${i}`);
-    player.play().catch(e => console.warn('[playback] play() rejected:', e.message));
+    console.log(`[playback] ▶ chunk ${i}${off > 0 ? ` @${off.toFixed(1)}s` : ''}`);
+    const p = player.play();
+    if (p && typeof p.catch === 'function') p.catch((e) => {
+        // REQ-5: AbortError = src replaced mid-play (normal); anything else
+        // (gesture chain lost on background auto-advance, …) probes — and if
+        // the probes fail too, gives up VISIBLY instead of a silent stall.
+        if (interruption.onPlayRejection(e) === 'abort') return;
+        console.warn('[playback] play() rejected:', e?.message);
+    });
+    if (off > 0) seekWhenReady(player, off);   // duration arrives with metadata
 }
 
 function _stopAudio() {
+    // REQ-4c: exit the hold before tearing the element down — no hold may
+    // reference a source that is about to be cleared.
+    interruption.cancelRecovery();
+    keeper.exitHold({ toNativePause: true });
+    interruption.markIntentional();
     player.pause();
-    if (player.src && player.src.startsWith('blob:')) {
+    // REQ-4b: the silent loop's blob URL is page-lifetime — never revoke it.
+    if (player.src && player.src.startsWith('blob:') && !keeper.isSilentSrc(player.src)) {
         URL.revokeObjectURL(player.src);
     }
     player.removeAttribute('src');
@@ -73,6 +161,10 @@ function _stopAudio() {
 // seek: the old chunk must stop immediately, but it stays cached/playable
 // (D1.1 preserves downloaded audio across seeks).
 function _haltAudio() {
+    // REQ-4c: a seek to an undownloaded target overrides a live hold.
+    interruption.cancelRecovery();
+    keeper.exitHold({ toNativePause: true });
+    interruption.markIntentional();
     player.pause();
     player.onended = null;
     player.removeAttribute('src');
@@ -138,30 +230,73 @@ function _onChunkEnded(endedIdx) {
 
 // ── Public imperative API — called from app.js at explicit decision points ───
 
-/** Start (or restart) playback at a specific chunk index (audio must exist). */
-export function playAt(idx) {
+/** Start (or restart) playback at a specific chunk index (audio must exist).
+ *  `offsetSec` (lockscreen scrub) seeks into the chunk once it loads; a
+ *  plain jump clears any staged scrub offset so it cannot leak into a
+ *  chunk the user tapped directly. */
+export function playAt(idx, offsetSec = 0) {
     const s = getState();
     if (idx < 0 || !s.chunks[idx]?.audio) return; // I3: no audio at target
 
     waitingForNext = false;
+    if (!(offsetSec > 0)) pendingSeekOffset = 0;
     dispatch({ type: 'PLAY_AT', idx });
-    _startAudioAt(idx);
+    _startAudioAt(idx, offsetSec);
 }
 
-/** Pause current playback. */
+/** Stage a scrub offset for a chunk that is not downloaded yet: consumed by
+ *  the next _startAudioAt — the seek target when its audio arrives. */
+export function setPendingSeekOffset(sec) {
+    pendingSeekOffset = Number.isFinite(sec) && sec > 0 ? sec : 0;
+}
+
+/** True while the iOS silent-hold is masking a pause. app.js feeds this to
+ *  mediaSession.js (positionState freeze, triple-lock) and to the flip-flop. */
+export function isHolding() {
+    return keeper ? keeper.isHolding() : false;
+}
+
+/** Pause current playback. With the iOS keep-alive gate on this enters the
+ *  silent-hold instead of a native pause (REQ-4): the element keeps playing
+ *  a generated silent loop so iOS cannot evict the CoreAudio decoder — the
+ *  lockscreen ▶ then resumes instantly at the saved breakpoint. */
 export function pause() {
     const s = getState();
     if (s.isPaused || s.finished) return;
+    interruption.cancelRecovery(); // a deliberate pause ends any probing
+    if (keeper.tryEnterHold()) {
+        dispatch({ type: 'SET_PAUSED', paused: true });
+        console.log('[playback] ⏸ holding (silent keep-alive)');
+        return;
+    }
+    interruption.markIntentional();
     player.pause();
     dispatch({ type: 'SET_PAUSED', paused: true });
     console.log('[playback] ⏸ paused');
 }
 
-/** Resume from pause. */
+/** Resume from pause — or from a silent hold: restore the chunk source at
+ *  the breakpoint, then play. */
 export function resume() {
     const s = getState();
-    if (!s.isPaused || s.finished) return;
-    player.play().catch(e => console.warn('[playback] resume rejected:', e.message));
+    if (s.finished) return;
+    // Trust the ELEMENT over the state flag. After a rejected background
+    // auto-advance (the C2 stall) PLAY_AT has already run — and if a
+    // lockscreen ▶ then rejected too, resume() has already optimistically
+    // flipped the state — so the state says "playing" while the element sits
+    // paused. ▶ must recover that desync, not no-op on it. togglePlayPause
+    // checks player.paused for exactly the same reason.
+    if (!s.isPaused && !player.paused) return;
+    if (keeper.isHolding() && keeper.resumeFromHold()) {
+        dispatch({ type: 'SET_PAUSED', paused: false });
+        console.log('[playback] ▶ resumed from hold');
+        return;
+    }
+    const p = player.play();
+    if (p && typeof p.catch === 'function') p.catch((e) => {
+        if (interruption.onPlayRejection(e) === 'abort') return;
+        console.warn('[playback] resume rejected:', e?.message);
+    });
     dispatch({ type: 'SET_PAUSED', paused: false });
     console.log('[playback] ▶ resumed');
 }
@@ -239,6 +374,11 @@ export function reviveChunked() {
 export function beginChunked(resumeAt = 0, pin = null) {
     waitingForNext = false;
     streamComplete = false;
+    pendingSeekOffset = 0;   // a scrub offset never survives a session restart
+    interruption.cancelRecovery(); // a new session supersedes any pending probe
+    // REQ-4c: exit BEFORE the revoke loop below — a hold must never reference
+    // a chunk URL the loop is about to revoke.
+    keeper.exitHold({ toNativePause: true });
     chunkedStartAt = Math.max(0, Math.trunc(resumeAt) || 0);
     chunkedAudioStarted = false;
     chunkedFinish = () => {}; // session is live until completeChunked() clears it
