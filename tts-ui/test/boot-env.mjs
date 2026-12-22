@@ -28,7 +28,7 @@
 // actually needs and this fake lacks crashes the test with a precise
 // message — extend the fake then. Self-bootstrapping by design.
 
-export function installBootEnv({ config = { backends: [], models: {} } } = {}) {
+export function installBootEnv({ config = { backends: [], models: {} }, clipboard } = {}) {
     const originals = new Map();
     const keep = (name, value) => {
         // Some Node globals (navigator!) are getter-only — plain assignment
@@ -123,6 +123,10 @@ export function installBootEnv({ config = { backends: [], models: {} } } = {}) {
         // the device-realistic one. The degraded path (no mediaSession) is
         // mediaSession.test.mjs's job, not the boot's.
         mediaSession: { setActionHandler() {}, playbackState: 'none' },
+        // clipboard deliberately ABSENT by default: the paste button must
+        // degrade to hidden, not crash. app-boot-clipboard.test.mjs boots a
+        // second process WITH one to verify the wired path.
+        ...(clipboard ? { clipboard } : {}),
         // serviceWorker deliberately absent — guarded by 'serviceWorker' in navigator.
     });
 

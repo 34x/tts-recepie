@@ -42,6 +42,10 @@ test('app.js boots: the whole graph links, executes, and wires the controls', as
         'the iOS keep-alive settings toggle is wired (W2 seam)');
     assert.ok(wired('player', 'pause') > 0 && wired('player', 'playing') > 0,
         'playback.js listens to the element (pause/playing reconciliation)');
+    // Degradation path: the fake navigator has NO clipboard API — the paste
+    // button must stay unwired (and hidden via the markup), never crash boot.
+    assert.equal(wired('clipboard-btn', 'click'), 0,
+        'no clipboard API → paste button not wired');
     assert.ok((doc.__elements.get('player')?._listeners?.timeupdate || []).length > 0,
         'mediaSession.js attached its position listener');
 

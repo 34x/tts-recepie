@@ -302,6 +302,27 @@ async function speak(resumeAt = 0, params = null) {
 
 document.getElementById('go').addEventListener('click', () => speak());
 
+// ── Paste from clipboard ───────────────────────────────────────────────────
+// One-tap clipboard import. The read NEEDS the tap's user gesture — clipboard
+// reads are never passive (the OS paste-permission flow rides on that gesture),
+// so the button is the whole feature: no sniffing on activation is possible
+// or allowed. Hidden entirely when the API is missing; degraded environments
+// must degrade, not crash (see tts-ui/test/boot-env.mjs).
+const clipboardBtn = document.getElementById('clipboard-btn');
+if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+    clipboardBtn.hidden = false;
+    clipboardBtn.addEventListener('click', async () => {
+        try {
+            const text = await navigator.clipboard.readText();
+            if (!text || !text.trim()) { showError('Clipboard is empty.'); return; }
+            document.getElementById('text').value = text;
+            render.syncTitle();
+        } catch (e) {
+            showError(`Paste failed: ${e?.message || 'permission denied'}`);
+        }
+    });
+}
+
 // ── Clear / back to input ────────────────────────────────────────────────
 
 function resetToInput() {
