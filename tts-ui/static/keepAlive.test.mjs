@@ -206,7 +206,11 @@ test('isIOSLike(): iPhone, the iPadOS desktop masquerade, desktops', () => {
         });
         assert.equal(isIOSLike(), false);
     } finally {
-        Object.defineProperty(globalThis, 'navigator', desc);
+        // Node 21+ HAS a navigator global (descriptor restores it); Node 20
+        // does not (desc is undefined — defineProperty(undefined) throws).
+        // Restore only what existed; the boot-env keep()/restore pattern.
+        if (desc) Object.defineProperty(globalThis, 'navigator', desc);
+        else delete globalThis.navigator;
     }
 });
 
