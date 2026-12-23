@@ -30,17 +30,17 @@
     <header class="topbar">
         <h1>TTS <span id="build-badge" class="build-badge"></span></h1>
         <div class="topbar-actions">
-            <button id="library-btn" class="icon-btn with-label" title="Library">
+            <button id="library-btn" class="icon-btn with-label" title="Library" aria-label="Library">
                 <span class="icon-btn-icon"></span><span class="icon-btn-label">Library</span>
             </button>
-            <button id="theme-btn" class="icon-btn" title="Theme (auto/light/dark)">🌗</button>
-            <button id="settings-btn" class="icon-btn" title="Settings">⚙️</button>
+            <button id="theme-btn" class="icon-btn" title="Theme (auto/light/dark)" aria-label="Toggle theme">🌗</button>
+            <button id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings">⚙️</button>
         </div>
     </header>
     <textarea id="text" placeholder="Type or paste text here…" autocomplete="off"></textarea>
     <footer class="bottombar">
-        <button id="clear" class="btn-secondary" title="Clear">✕</button>
-        <button id="clipboard-btn" class="btn-secondary" title="Paste from clipboard" hidden>📋</button>
+        <button id="clear" class="btn-secondary" title="Clear" aria-label="Clear text">✕</button>
+        <button id="clipboard-btn" class="btn-secondary" title="Paste from clipboard" hidden aria-label="Paste from clipboard">📋</button>
         <button id="go" class="btn-primary">Speak</button>
     </footer>
 </div>
@@ -48,7 +48,7 @@
 <!-- ── Library Mode ──────────────────────────────────────────── -->
 <div id="mode-library" class="mode">
     <header class="topbar">
-        <button id="library-back-btn" class="icon-btn" title="Back">←</button>
+        <button id="library-back-btn" class="icon-btn" title="Back" aria-label="Back to input">←</button>
         <h1>Library</h1>
         <span id="library-count" class="library-count"></span>
     </header>
@@ -61,7 +61,7 @@
 <!-- ── Playing Mode ───────────────────────────────────────────── -->
 <div id="mode-play" class="mode">
     <header class="topbar">
-        <button id="back-btn" class="icon-btn" title="New text">←</button>
+        <button id="back-btn" class="icon-btn" title="New text" aria-label="New text">←</button>
         <h1 id="play-status" class="title-progress">0c / 0c</h1>
     </header>
     <div id="stream-stats" class="stream-stats"></div>
@@ -78,15 +78,15 @@
         </div>
         <div class="ctrl-row">
             <div class="ctrl-zone ctrl-left">
-                <button id="download-btn" class="icon-btn nav-btn" title="Download MP3">⬇</button>
+                <button id="download-btn" class="icon-btn nav-btn" title="Download MP3" aria-label="Download MP3">⬇</button>
             </div>
             <div class="ctrl-zone ctrl-center">
-                <button id="prev-chunk" class="icon-btn nav-btn" title="Previous chunk">⏮</button>
-                <button id="play-pause" class="icon-btn play-btn" title="Play/Pause">▶️</button>
-                <button id="next-chunk" class="icon-btn nav-btn" title="Next chunk">⏭</button>
+                <button id="prev-chunk" class="icon-btn nav-btn" title="Previous chunk" aria-label="Previous chunk">⏮</button>
+                <button id="play-pause" class="icon-btn play-btn" title="Play/Pause" aria-label="Play or pause">▶️</button>
+                <button id="next-chunk" class="icon-btn nav-btn" title="Next chunk" aria-label="Next chunk">⏭</button>
             </div>
             <div class="ctrl-zone ctrl-right">
-                <button id="speed-btn" class="icon-btn speed-btn" title="Playback speed">1×</button>
+                <button id="speed-btn" class="icon-btn speed-btn" title="Playback speed" aria-label="Playback speed">1×</button>
             </div>
         </div>
     </footer>
@@ -97,7 +97,7 @@
 <aside id="settings-panel" class="panel">
     <header class="panel-header">
         <span>Settings</span>
-        <button id="settings-close" class="icon-btn">✕</button>
+        <button id="settings-close" class="icon-btn" aria-label="Close settings">✕</button>
     </header>
     <div class="panel-body">
         <label class="field-label">Model</label>

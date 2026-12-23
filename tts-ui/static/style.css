@@ -12,6 +12,10 @@
     --c-primary: #1f6feb;
     --c-primary-hover: #388bfd;
     --c-error: #f85149;
+    /* White on saturated fills (primary button, error toast) — both themes. */
+    --c-on-fill: #ffffff;
+    /* The active chunk row: translucent primary veil on dark, solid tint on light. */
+    --c-row-active: #1f6feb33;
 
     /* Progress-bar segment colors. Kept separate from the UI tokens so the
        "downloading" and "downloaded" segments stay distinguishable in BOTH
@@ -72,10 +76,26 @@
     --c-bar-downloading: #bf8700;
     --c-bar-downloaded: #0969da;
     --c-bar-errored: #cf222e;
+
+    --c-on-fill: #ffffff;
+    /* The translucent blue reads too faint on white — a solid tint keeps
+       the active row clearly distinct (value moved from the old override). */
+    --c-row-active: #ddf4ff;
 }
 
 /* ── Reset & Base ─────────────────────────────────────────────────── */
 * { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* Keyboard focus must be visible (WCAG 2.4.7). Icon-only and text buttons
+   had NO focus indication at all; the removed outlines elsewhere are
+   compensated by their own visible change (#text: caret; panel selects:
+   accent border). Mouse clicks don't show the ring (:focus-visible). */
+button:focus-visible,
+select:focus-visible,
+a:focus-visible {
+    outline: 2px solid var(--c-accent);
+    outline-offset: 2px;
+}
 
 html, body {
     height: 100%;
@@ -244,7 +264,7 @@ body {
 .btn-primary {
     flex: 1;
     background: var(--c-primary);
-    color: #fff;
+    color: var(--c-on-fill);
     border: none;
     border-radius: var(--r-lg);
     padding: 14px var(--sp-6);
@@ -510,7 +530,7 @@ body {
     max-width: min(90vw, 480px);
     padding: var(--sp-3) var(--sp-5);
     background: var(--c-error);
-    color: #fff;
+    color: var(--c-on-fill);
     font-size: var(--fs-base);
     text-align: center;
     border-radius: 0 0 var(--r-lg) var(--r-lg);
@@ -553,14 +573,8 @@ body {
 
 /* State: active (currently playing) */
 .chunk-row.active {
-    background: #1f6feb33;
+    background: var(--c-row-active);
     color: var(--c-text);
-}
-
-/* Light theme: the translucent blue reads too faint on white — use a solid
-   tint that keeps the active row clearly distinct. */
-:root[data-theme="light"] .chunk-row.active {
-    background: #ddf4ff;
 }
 
 /* State: generating (being synthesized) */

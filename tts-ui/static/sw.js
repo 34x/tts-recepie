@@ -11,7 +11,7 @@
 // edit to app.js/playback.js/etc. was invisible until someone remembered to
 // bump the version. Network-first makes deploys take effect immediately;
 // the cache remains only as an offline fallback.
-const CACHE = 'tts-ui-v22';
+const CACHE = 'tts-ui-v23';
 // Dynamic data that must survive a shell deploy. activate() never deletes it:
 // losing /config would leave offline boots with no backend/model/voice names,
 // which changes the audio-cache key and makes every cached chunk unreachable.
