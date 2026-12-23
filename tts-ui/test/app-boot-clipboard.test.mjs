@@ -39,3 +39,30 @@ test('clipboard API present → button revealed, one tap fills the textarea', as
         'blank clipboard leaves the text untouched');
     assert.equal(doc.__elements.get('err').textContent, 'Clipboard is empty.');
 });
+
+test('toggle OFF: 📋 fills but never speaks — same rule as keyboard paste', async () => {
+    const doc = globalThis.document;
+    const btn = doc.__elements.get('clipboard-btn');
+    clipValue = 'Just filling, not speaking.';
+    (doc.__elements.get('pasteStream')).checked = false;
+    (btn._listeners.click || [])[0]();
+    await new Promise((r) => setTimeout(r, 0));
+    const { getState } = await import('../static/state.js');
+    assert.equal(doc.__elements.get('text').value, 'Just filling, not speaking.');
+    assert.equal(getState().mode, 'input', 'no toggle → no auto-speak');
+});
+
+test('toggle ON: 📋 follows the same path as a keyboard paste (fill → speak)', async () => {
+    const doc = globalThis.document;
+    const btn = doc.__elements.get('clipboard-btn');
+    clipValue = 'Auto speak me please.';
+    (doc.__elements.get('pasteStream')).checked = true;
+    (btn._listeners.click || [])[0]();
+    await new Promise((r) => setTimeout(r, 20));   // readText + the speak path settle
+    const { getState } = await import('../static/state.js');
+    assert.equal(getState().mode, 'play',
+        'the clipboard button must honor pasteStream exactly like a keyboard paste');
+    const lib = JSON.parse(globalThis.localStorage.getItem('tts-ui.library') || '{}');
+    assert.ok(Object.values(lib).some((e) => e.text === 'Auto speak me please.'),
+        'speak() ran its real path — auto-saved to the library');
+});

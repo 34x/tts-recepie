@@ -46,7 +46,8 @@ export function installBootEnv({ config = { backends: [], models: {} }, clipboar
             tagName: String(tag).toUpperCase(),
             type: '', value: '', checked: false, disabled: false, hidden: false,
             textContent: '', innerHTML: '', href: '', download: '',
-            playbackRate: 1, paused: true,
+            playbackRate: 1, paused: true, ended: false,
+            currentTime: 0, duration: NaN, loop: false, onended: null,
             dataset: {},
             style: { display: '', setProperty() {} },
             children: [], options: [], selectedIndex: -1, selectedOptions: [],
@@ -67,6 +68,7 @@ export function installBootEnv({ config = { backends: [], models: {} }, clipboar
                 if (this.tagName === 'SELECT') this.options.push(c);
                 return c;
             },
+            get firstElementChild() { return this.children[0] || null; },
             replaceChildren(...cs) {
                 this.children = [...cs];
                 if (this.tagName === 'SELECT') this.options = [...cs];
@@ -76,6 +78,12 @@ export function installBootEnv({ config = { backends: [], models: {} }, clipboar
             querySelectorAll() { return []; },
             closest() { return null; },
             focus() {}, click() {}, blur() {},
+            // Media-ish: a boot test that drives speak() reaches
+            // _startAudioAt → pause()/play(). play() mirrors the real
+            // element: resolved promise, paused cleared on success.
+            pause() { this.paused = true; },
+            play() { this.paused = false; return Promise.resolve(); },
+            load() {},
             getBoundingClientRect() {
                 return { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 };
             },
@@ -98,6 +106,11 @@ export function installBootEnv({ config = { backends: [], models: {} }, clipboar
         querySelector: () => fakeElement('doc-qs'),
         querySelectorAll: () => [],
         createElement: (t) => fakeElement(`created:${t}`, t),
+        // SVG nodes (progressBar.js builds <svg>/<rect> via createElementNS);
+        // the fake element already carries setAttribute/replaceChildren/dataset.
+        createElementNS: (ns, t) => fakeElement(`svg:${t}`, t),
+        // progressBar's play bar builds segments into a fragment
+        createDocumentFragment: () => fakeElement('fragment', '#fragment'),
         addEventListener() {}, removeEventListener() {},
         body: fakeElement('body'),
         documentElement: fakeElement('html'),
@@ -142,6 +155,9 @@ export function installBootEnv({ config = { backends: [], models: {} }, clipboar
         ok: true, status: 200,
         json: async () => config,
         text: async () => JSON.stringify(config),
+        // The chunk pump asks for a blob(); give it inert bytes so a
+        // speak()-driving boot test runs the full path without a server.
+        blob: async () => new Blob([new Uint8Array(64)]),
     }));
 
     return () => {

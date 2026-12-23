@@ -317,6 +317,7 @@ if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
             if (!text || !text.trim()) { showError('Clipboard is empty.'); return; }
             document.getElementById('text').value = text;
             render.syncTitle();
+            maybeAutoSpeak();   // same path as a keyboard paste: the toggle governs both
         } catch (e) {
             showError(`Paste failed: ${e?.message || 'permission denied'}`);
         }
@@ -585,12 +586,19 @@ document.addEventListener('keydown', e => {
 
 // ── Paste to stream ──────────────────────────────────────────────────────
 
+/** The auto-speak decision, shared by BOTH text-entry paths so they can
+ *  never drift: the keyboard-paste event (which fills the textarea after
+ *  the event returns, hence the caller's setTimeout) and the clipboard
+ *  button (which fills synchronously before calling). One rule: the
+ *  "Speak on paste" toggle + non-empty text. */
+function maybeAutoSpeak() {
+    if (document.getElementById('pasteStream').checked && document.getElementById('text').value.trim()) {
+        speak();
+    }
+}
+
 document.getElementById('text').addEventListener('paste', () => {
-    setTimeout(() => {
-        if (document.getElementById('pasteStream').checked && document.getElementById('text').value.trim()) {
-            speak();
-        }
-    }, 0);
+    setTimeout(maybeAutoSpeak, 0);   // the browser inserts the text after the event
 });
 
 // ── Load config ──────────────────────────────────────────────────────────
