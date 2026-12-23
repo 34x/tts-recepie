@@ -143,6 +143,21 @@ export function installBootEnv({ config = { backends: [], models: {} }, clipboar
         // serviceWorker deliberately absent — guarded by 'serviceWorker' in navigator.
     });
 
+    // Fake timers, tracked: the app schedules real timeouts (toast auto-
+    // dismiss, retry backoffs, …) that would otherwise fire AFTER restore()
+    // has uninstalled this environment — post-restore fires touch the real
+    // (absent) globals and crash the test process with a nonzero exit. The
+    // fake page owns its async activity: restore() clears what is pending.
+    const pendingTimers = new Set();
+    const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+    const realClearTimeout = globalThis.clearTimeout.bind(globalThis);
+    keep('setTimeout', (fn, ms, ...a) => {
+        const h = realSetTimeout(() => { pendingTimers.delete(h); fn(...a); }, ms);
+        pendingTimers.add(h);
+        return h;
+    });
+    keep('clearTimeout', (h) => { if (pendingTimers.delete(h)) realClearTimeout(h); });
+
     const store = new Map();
     keep('localStorage', {
         getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -161,6 +176,8 @@ export function installBootEnv({ config = { backends: [], models: {} }, clipboar
     }));
 
     return () => {
+        for (const h of pendingTimers) realClearTimeout(h);
+        pendingTimers.clear();
         for (const [name, desc] of originals) {
             if (desc) Object.defineProperty(globalThis, name, desc);
             else delete globalThis[name];
