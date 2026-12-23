@@ -163,6 +163,33 @@ export function removeByLibrary(library_id) {
     }));
 }
 
+/**
+ * Total bytes of stored audio across the WHOLE store (every entry, every
+ * parameter set) — the Settings transparency line. A streaming cursor sum,
+ * never materializing the records: 0 for a genuinely empty store, a rejection
+ * where storage is unavailable (the module's guard contract — a silent 0
+ * would read as "nothing cached" and hide a broken cache from the user).
+ */
+export function totalBytes() {
+    if (!hasIDB()) return _unavailable();
+    return _open().then(db => new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).openCursor();
+        let sum = 0;
+        req.onsuccess = (e) => {
+            const cur = e.target.result;
+            if (cur) {
+                const size = cur.value?.audio?.size;
+                if (Number.isFinite(size)) sum += size;
+                cur.continue();
+            }
+        };
+        tx.oncomplete = () => resolve(sum);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('audioCache: transaction aborted'));
+    }));
+}
+
 /** Empty the whole audio cache. No in-app caller: the user-facing removal
  *  path is removeByLibrary (library delete). Kept as the maintenance escape
  *  hatch for a settings action / console use. */

@@ -46,9 +46,25 @@ test('app.js boots: the whole graph links, executes, and wires the controls', as
     // button must stay unwired (and hidden via the markup), never crash boot.
     assert.equal(wired('clipboard-btn', 'click'), 0,
         'no clipboard API → paste button not wired');
+    // Storage transparency (Settings): the clear-audio action is wired.
+    // (refreshStorageLine only runs when Settings opens; with no indexedDB
+    // in this environment the size line degrades to "unavailable" there.)
+    assert.ok(wired('cache-clear', 'click') > 0, 'clear-audio button is wired');
     assert.ok((doc.__elements.get('player')?._listeners?.timeupdate || []).length > 0,
         'mediaSession.js attached its position listener');
 
     // The build tag is written during boot — build identity is live.
     assert.equal(doc.__elements.get('build-tag').textContent, 'Build ' + BUILD);
+});
+
+test('every literal id app.js queries exists in the shipped index.html', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const appSrc = fs.readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+    const html = fs.readFileSync(new URL('../static/index.html', import.meta.url), 'utf8');
+    const ids = [...appSrc.matchAll(/getElementById\(\s*'([^']+)'\s*\)/g)].map((m) => m[1]);
+    assert.ok(ids.length > 20, `the sweep found the wiring ids (${ids.length})`);
+    const missing = [...new Set(ids)].filter((id) => !html.includes(`id="${id}"`));
+    assert.deepEqual(missing, [],
+        `app.js wires listeners/handlers to ids absent from index.html — a dead button in production`);
 });

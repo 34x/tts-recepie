@@ -226,3 +226,42 @@ test('clear() empties the store', async () => {
     assert.equal(await cache.count(), 0);
     assert.equal(await cache.getBlock('lib-1', 0, 10, 'piper', 'a'), null);
 });
+
+// ── Test 6: storage transparency — totalBytes over the whole store ─────────
+test('totalBytes sums every block payload; clear frees it all', async () => {
+    globalThis.indexedDB = makeFakeIDB();
+    const cache = await import('./audioCache.js');
+    await cache.clear();
+
+    // No blocks → 0 bytes, not a rejection (an empty store is a valid state).
+    assert.equal(await cache.totalBytes(), 0);
+
+    const b1 = block('lib-1', 0, 10, 'piper', 'a');
+    const b2 = block('lib-1', 10, 5, 'piper', 'a');
+    const b3 = block('lib-2', 0, 10, 'supertonic-3', '');
+    b1.audio = new Blob(['x'.repeat(1000)]);
+    b2.audio = new Blob(['y'.repeat(250)]);
+    b3.audio = new Blob(['z'.repeat(75)]);
+    await cache.save(b1);
+    await cache.save(b2);
+    await cache.save(b3);
+
+    // Sums ACROSS library entries (a store-wide total, not per-entry).
+    assert.equal(await cache.totalBytes(), 1325);
+
+    await cache.clear();
+    assert.equal(await cache.totalBytes(), 0, 'the settings Clear really frees');
+});
+
+test('totalBytes rejects where indexedDB is absent (module guard contract)', async () => {
+    // Self-contained: earlier tests install the shim on globalThis — remove
+    // it for this test, restore afterwards, so order can never matter.
+    const had = globalThis.indexedDB;
+    delete globalThis.indexedDB;
+    try {
+        const c = await import('./audioCache.js');
+        await assert.rejects(() => c.totalBytes(), /IndexedDB unavailable/);
+    } finally {
+        globalThis.indexedDB = had;
+    }
+});

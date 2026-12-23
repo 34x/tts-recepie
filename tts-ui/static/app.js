@@ -8,7 +8,7 @@ import { startChunked, seekChunked, endChunked, pumpCovers, retargetSession, cur
 import { initMediaSession, seekTarget } from './mediaSession.js';
 import { isIOSLike } from './keepAlive.js';
 import { library } from './library.js';
-import { removeByLibrary, blocksForEntry, getBlock } from './audioCache.js';
+import { removeByLibrary, blocksForEntry, getBlock, totalBytes, clear as clearAudioCache } from './audioCache.js';
 import { chunkSizesFrom, chooseVariant } from './variantPick.js';
 import { failsafeOptions, modelVoiceLabel } from './cacheLookup.js';
 import { cleanText } from './textNormalizer.js';
@@ -182,7 +182,46 @@ const settingsOverlay = document.getElementById('settings-overlay');
 function openSettings() {
     settingsPanel.classList.add('open');
     settingsOverlay.classList.add('show');
+    refreshStorageLine();
 }
+
+// ── Storage transparency (Settings) ───────────────────────────────────────
+// The audio cache only grows (every synthesis auto-saves to the library and
+// every chunk lands in IndexedDB). The Settings panel is where its size
+// becomes visible — and where the user can reclaim it. Library TEXTS are a
+// separate store (localStorage) and are never touched by the audio clear.
+function fmtBytes(b) {
+    return b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.ceil(b / 1024)} KB`;
+}
+
+async function refreshStorageLine() {
+    const line = document.getElementById('cache-size');
+    const btn = document.getElementById('cache-clear');
+    if (!line) return;
+    try {
+        const bytes = await totalBytes();
+        line.textContent = `Cached audio: ${fmtBytes(bytes)}`;
+        if (btn) btn.hidden = bytes === 0;
+    } catch (e) {
+        // The cache module rejects rather than lying with 0 (its guard
+        // contract) — surface that honestly instead of a fake "nothing".
+        line.textContent = 'Cached audio: unavailable';
+        if (btn) btn.hidden = true;
+    }
+}
+
+document.getElementById('cache-clear').addEventListener('click', async () => {
+    if (!confirm('Delete all cached audio? Library texts stay; playback re-generates on demand.')) return;
+    let freed = 0;
+    try { freed = await totalBytes(); } catch { /* unavailable → report plain clear */ }
+    try {
+        await clearAudioCache();
+        dispatch({ type: 'NOTIFY', msg: freed > 0 ? `Audio cache cleared (${fmtBytes(freed)} freed).` : 'Audio cache cleared.' });
+    } catch (e) {
+        dispatch({ type: 'CACHE_ERROR', msg: `Audio cache: could not clear (${e?.message || 'storage error'}).` });
+    }
+    refreshStorageLine();
+});
 function closeSettings() {
     settingsPanel.classList.remove('open');
     settingsOverlay.classList.remove('show');
